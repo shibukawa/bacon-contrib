@@ -9,6 +9,8 @@ applied. The patches were written for bacon, Apache License 2.0. They change:
 - the commands: those for swarm (config, node, secret, service, stack,
   swarm), engine plugins (plugin) and checkpoints (checkpoint) are left out
 - the help text, which says that this is not a build by Docker
+- what is said when nothing answers at the default host: that bacon serve has
+  to run, and how to reach Docker's own engine if that one runs
 
 cli-plugins/docker-compose is built from Docker Compose
 (https://github.com/docker/compose) and cli-plugins/docker-buildx from Buildx

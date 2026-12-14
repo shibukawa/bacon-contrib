@@ -23,6 +23,7 @@ beside the command.
 | `0002-plugins-beside-the-command.patch` | Plugins are also looked for in `cli-plugins` beside the command, after those of the user in `~/.docker/cli-plugins` |
 | `0003-no-swarm.patch` | Leaves out the commands for what bacon does not have: `swarm`, `service`, `stack`, `node`, `secret`, `config`, `plugin`, `checkpoint` |
 | `0004-help.patch` | `docker --help` says that this build is for bacon and not by Docker |
+| `0005-say-what-to-start.patch` | If nothing answers at the default host, the command says that it is the build for bacon and that `tct serve` has to run. If Docker's own engine seems to run, it also says how to use that one: with Docker's own command, or with `-H` |
 
 `docker --version` says `29.10.2+bacon.1` for the first build of 29.10.2.
 compose and buildx are built from unchanged sources.
