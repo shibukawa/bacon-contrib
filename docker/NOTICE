@@ -1,4 +1,4 @@
-The docker command in this package is built from the Docker CLI
+bacon-docker in this package is built from the Docker CLI
 (https://github.com/docker/cli), Apache License 2.0, with the patches of
 https://github.com/shibukawa/bacon-contrib/tree/main/docker/patches/cli
 applied. The patches were written for bacon, Apache License 2.0. They change:

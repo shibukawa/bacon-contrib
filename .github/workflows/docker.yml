@@ -75,8 +75,8 @@ jobs:
           subject-path: |
             dist/*.zip
             dist/*.tar.gz
-            dist/*/docker
-            dist/*/docker.exe
+            dist/*/bacon-docker
+            dist/*/bacon-docker.exe
             dist/*/cli-plugins/docker-*
       - name: Publish
         working-directory: dist

@@ -6,7 +6,7 @@ bacon's repository nor its users need the tools to build them.
 | Directory | What | Platforms |
 |---|---|---|
 | [virglrenderer](virglrenderer/) | Vulkan for Linux containers on the host's GPU | Windows x64, arm64 |
-| [docker](docker/) | The `docker` command with compose and buildx, set up for `bacon serve` | Windows x64, arm64; macOS arm64; Linux x64 |
+| [docker](docker/) | The `docker` command with compose and buildx, set up for `bacon serve` and called `bacon-docker` | Windows x64, arm64; macOS arm64; Linux x64 |
 
 ## Downloading and verifying
 

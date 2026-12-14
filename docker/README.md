@@ -6,14 +6,24 @@ without settings. bacon has the Docker Engine API but no `docker` command of
 its own.
 
 ```
-docker(.exe)
+bacon-docker(.exe)
 cli-plugins/docker-compose(.exe)
 cli-plugins/docker-buildx(.exe)
 licenses/
 ```
 
-Unpack it anywhere and put the directory on `PATH`. The plugins are found
-beside the command.
+The command is called `bacon-docker`, so that it can be on `PATH` beside
+Docker's own `docker`. Who wants it as `docker` makes a link with that name in
+the same directory, and removes the link to have Docker's own command back:
+
+```
+ln -s bacon-docker docker                                              # Linux, macOS
+New-Item -ItemType HardLink -Path docker.exe -Target bacon-docker.exe  # Windows
+```
+
+bacon makes and removes this link from its settings. Unpack the package
+anywhere and put the directory on `PATH`. The plugins are found beside the
+command; a link in another directory works if it is a symbolic link.
 
 ## What differs from Docker's own build
 
@@ -23,9 +33,9 @@ beside the command.
 | `0002-plugins-beside-the-command.patch` | Plugins are also looked for in `cli-plugins` beside the command, after those of the user in `~/.docker/cli-plugins` |
 | `0003-no-swarm.patch` | Leaves out the commands for what bacon does not have: `swarm`, `service`, `stack`, `node`, `secret`, `config`, `plugin`, `checkpoint` |
 | `0004-help.patch` | `docker --help` says that this build is for bacon and not by Docker |
-| `0005-say-what-to-start.patch` | If nothing answers at the default host, the command says that it is the build for bacon and that `tct serve` has to run. If Docker's own engine seems to run, it also says how to use that one: with Docker's own command, or with `-H` |
+| `0005-say-what-to-start.patch` | If nothing answers at the default host, the command says that it is the build for bacon and that `tct serve` has to run. If Docker's own engine seems to run, it also says how to use that one: by removing the link named `docker` or installing Docker's command again, or with `-H` |
 
-`docker --version` says `29.10.2+bacon.1` for the first build of 29.10.2.
+`bacon-docker --version` says `29.10.2+bacon.1` for the first build of 29.10.2.
 compose and buildx are built from unchanged sources.
 
 The programs are built without cgo, for all platforms on one machine. On

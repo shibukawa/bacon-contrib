@@ -1,5 +1,7 @@
 # Builds the docker command for bacon, with the compose and buildx plugins,
 # for all platforms at once: Go compiles for other systems, without cgo.
+# The command is called bacon-docker; "docker" is a link to it that is made
+# where it is installed, so that it can live beside Docker's own command.
 #
 # Needs: Go (the version in source.json or later), git and tar. Runs in
 # PowerShell 7 on Windows, Linux and macOS.
@@ -83,7 +85,7 @@ Write-Output '::endgroup::'
 
 $programs = @(
     @{
-        name = 'cli'; main = './cmd/docker'; out = 'docker'; tags = 'grpcnotrace'
+        name = 'cli'; main = './cmd/docker'; out = 'bacon-docker'; tags = 'grpcnotrace'
         flags = @(
             "-X github.com/docker/cli/cli/version.Version=$cliVersion",
             "-X github.com/docker/cli/cli/version.GitCommit=$($source.cli.commit.Substring(0, 7))",
@@ -155,7 +157,7 @@ foreach ($p in $Platform) {
         $env:DOCKER_CONFIG = Join-Path $work 'config'
         $env:DOCKER_HOST = $null
         $env:DOCKER_CONTEXT = $null
-        $docker = Join-Path $pkg "docker$($t.exe)"
+        $docker = Join-Path $pkg "bacon-docker$($t.exe)"
         $version = & $docker --version
         Write-Output $version
         if ($version -notlike "*$cliVersion*") { throw "docker --version does not say $cliVersion" }
@@ -180,6 +182,13 @@ foreach ($p in $Platform) {
             Write-Output ($said.Trim() -split '\r?\n' | Select-Object -Skip 1 | ForEach-Object { "  $_" })
         }
         $PSNativeCommandUseErrorActionPreference = $true
+        # As "docker", through a link beside it: the way it is installed.
+        $link = Join-Path $pkg "docker$($t.exe)"
+        New-Item -ItemType HardLink -Path $link -Target $docker | Out-Null
+        try {
+            if ((& $link --version) -ne $version) { throw 'the link named docker is another program' }
+            & $link compose version | Out-Null
+        } finally { Remove-Item $link }
         Remove-Item Env:DOCKER_CONFIG
         Write-Output '::endgroup::'
     }
