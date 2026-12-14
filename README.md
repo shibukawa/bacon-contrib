@@ -1,11 +1,12 @@
 # bacon-contrib
 
-Third-party libraries that bacon loads at run time, built here so that neither
-bacon's repository nor its users need a C toolchain.
+Third-party libraries and programs that bacon uses, built here so that neither
+bacon's repository nor its users need the tools to build them.
 
 | Directory | What | Platforms |
 |---|---|---|
 | [virglrenderer](virglrenderer/) | Vulkan for Linux containers on the host's GPU | Windows x64, arm64 |
+| [docker](docker/) | The `docker` command with compose and buildx, set up for `bacon serve` and called `bacon-docker` | Windows x64, arm64; macOS arm64; Linux x64 |
 
 ## Downloading and verifying
 
@@ -18,10 +19,11 @@ gh release download virglrenderer-1.3.0-1 -R shibukawa/bacon-contrib
 gh attestation verify virglrenderer-1.3.0-1-windows-x64.zip -R shibukawa/bacon-contrib
 ```
 
-The DLL inside a zip is attested too, so it can also be verified after it was
-repackaged. `SHA256SUMS` lists the hashes of the zips, for pinning them.
+The DLL or the programs inside an archive are attested too, so they can also
+be verified after they were repackaged. `SHA256SUMS` lists the hashes of the
+archives, for pinning them.
 
 ## License
 
-The build scripts are under the Apache License 2.0. Each library keeps its own
-license, which is included in its package.
+The build scripts and patches are under the Apache License 2.0. Each library
+and program keeps its own license, which is included in its package.

@@ -1,0 +1,19 @@
+{
+  "version": "29.10.2",
+  "go": "1.27.5",
+  "cli": {
+    "version": "29.10.2",
+    "repository": "https://github.com/docker/cli.git",
+    "commit": "57d3ebd50e85d419aea23dcbab0d012e0863e930"
+  },
+  "compose": {
+    "version": "5.8.1",
+    "repository": "https://github.com/docker/compose.git",
+    "commit": "60046ef6022f64924562cb01806aaee0353ea5a1"
+  },
+  "buildx": {
+    "version": "0.39.1",
+    "repository": "https://github.com/docker/buildx.git",
+    "commit": "334b63fe2bb0f0e89a8fd067704a0d113f57ec25"
+  }
+}

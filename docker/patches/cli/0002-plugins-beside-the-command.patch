@@ -1,0 +1,20 @@
+diff --git a/cli-plugins/manager/manager.go b/cli-plugins/manager/manager.go
+index bf39853..c7d200d 100644
+--- a/cli-plugins/manager/manager.go
++++ b/cli-plugins/manager/manager.go
+@@ -50,6 +50,15 @@ func getPluginDirs(cfg *configfile.ConfigFile) []string {
+ 	}
+ 	pluginDir := filepath.Join(config.Dir(), "cli-plugins")
+ 	pluginDirs = append(pluginDirs, pluginDir)
++	// bacon: the plugins that come with this build are in "cli-plugins" beside
++	// the command, so that the package works wherever it is unpacked, without
++	// files in the user's configuration. The user's own plugins come first.
++	if exe, err := os.Executable(); err == nil {
++		if real, err := filepath.EvalSymlinks(exe); err == nil {
++			exe = real
++		}
++		pluginDirs = append(pluginDirs, filepath.Join(filepath.Dir(exe), "cli-plugins"))
++	}
+ 	pluginDirs = append(pluginDirs, defaultSystemPluginDirs...)
+ 	return pluginDirs
+ }

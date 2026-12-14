@@ -1,0 +1,148 @@
+diff --git a/cmd/docker/bacon.go b/cmd/docker/bacon.go
+new file mode 100644
+index 0000000..e342169
+--- /dev/null
++++ b/cmd/docker/bacon.go
+@@ -0,0 +1,60 @@
++package main
++
++import (
++	"errors"
++	"net"
++	"os"
++	"path/filepath"
++	"strings"
++	"time"
++
++	"github.com/docker/cli/cli"
++	"github.com/docker/cli/cli/command"
++	dopts "github.com/docker/cli/opts"
++	"github.com/moby/moby/client"
++)
++
++// bacon: this build talks to bacon serve by default. Who has it instead of
++// Docker's own command, or beside it, gets "Cannot connect to the Docker
++// daemon" when bacon serve does not run, also while Docker's own engine does.
++// Say what this command is and what to do.
++
++// baconNote is printed after the error of the command.
++var baconNote string
++
++// baconAdvice returns what to tell the user about err, or "" if it does not
++// come from bacon serve being away at the default host.
++func baconAdvice(dockerCli command.Cli, err error) string {
++	if err == nil || os.Getenv(client.EnvOverrideHost) != "" || dockerCli.CurrentContext() != command.DefaultContextName {
++		return "" // the user chose where to connect
++	}
++	host, _ := dopts.ParseHost(false, "")
++	if dockerCli.DockerEndpoint().Host != host {
++		return ""
++	}
++	// Commands of this program say that they could not connect. Plugins
++	// print their errors themselves and leave only an exit code, as does a
++	// container that ended with one: then the next check tells them apart.
++	if !client.IsErrConnectionFailed(err) {
++		var st cli.StatusError
++		if !errors.As(err, &st) || st.Status != "" || st.Cause != nil {
++			return ""
++		}
++	}
++	if conn, err := net.DialTimeout("tcp", strings.TrimPrefix(host, "tcp://"), 500*time.Millisecond); err == nil {
++		conn.Close()
++		return "" // it runs: the error is about something else
++	}
++	// The name it was called by: the package has it as bacon-docker, and
++	// "docker" is a link that the user may or may not have.
++	name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
++	msg := "\nThis docker command is the build for bacon. It talks to bacon serve (tct serve) at\n" +
++		host + ", which does not answer. Start it with: tct serve"
++	if engine := dockerEngine(); engine != "" {
++		msg += "\n\nDocker's own engine seems to run on this machine (" + engine + ").\n" +
++			"To use that one, take Docker's own docker command: if \"docker\" is the link to bacon-docker,\n" +
++			"remove the link or install Docker's command again. Or point this command at it:\n" +
++			"  " + name + " -H " + engine + " ..."
++	}
++	return msg
++}
+diff --git a/cmd/docker/bacon_unix.go b/cmd/docker/bacon_unix.go
+new file mode 100644
+index 0000000..420618a
+--- /dev/null
++++ b/cmd/docker/bacon_unix.go
+@@ -0,0 +1,27 @@
++//go:build !windows
++
++package main
++
++import (
++	"net"
++	"os"
++	"path/filepath"
++	"time"
++)
++
++// dockerEngine returns the address of Docker's own engine if it seems to
++// run: something accepts connections on its socket, which Docker Desktop
++// keeps in the home directory.
++func dockerEngine() string {
++	paths := []string{"/var/run/docker.sock"}
++	if home, err := os.UserHomeDir(); err == nil {
++		paths = append(paths, filepath.Join(home, ".docker", "run", "docker.sock"))
++	}
++	for _, p := range paths {
++		if conn, err := net.DialTimeout("unix", p, 300*time.Millisecond); err == nil {
++			conn.Close()
++			return "unix://" + p
++		}
++	}
++	return ""
++}
+diff --git a/cmd/docker/bacon_windows.go b/cmd/docker/bacon_windows.go
+new file mode 100644
+index 0000000..fc49707
+--- /dev/null
++++ b/cmd/docker/bacon_windows.go
+@@ -0,0 +1,18 @@
++package main
++
++import (
++	"os"
++	"strings"
++)
++
++// dockerEngine returns the address of Docker's own engine if it seems to
++// run: its named pipe exists. Listing the pipes does not connect to any.
++func dockerEngine() string {
++	pipes, _ := os.ReadDir(`\\.\pipe\`)
++	for _, p := range pipes {
++		if strings.EqualFold(p.Name(), "docker_engine") {
++			return "npipe:////./pipe/docker_engine"
++		}
++	}
++	return ""
++}
+diff --git a/cmd/docker/docker.go b/cmd/docker/docker.go
+index 729b3ad..027982e 100644
+--- a/cmd/docker/docker.go
++++ b/cmd/docker/docker.go
+@@ -56,6 +56,9 @@ func main() {
+ 		if err.Error() != "" {
+ 			_, _ = fmt.Fprintln(os.Stderr, err)
+ 		}
++		if baconNote != "" {
++			_, _ = fmt.Fprintln(os.Stderr, baconNote)
++		}
+ 		os.Exit(getExitCode(err))
+ 	}
+ }
+@@ -97,7 +100,9 @@ func dockerMain(ctx context.Context) error {
+ 	logrus.SetOutput(dockerCli.Err())
+ 	otel.SetErrorHandler(debug.OTELErrorHandler)
+ 
+-	return runDocker(ctx, dockerCli)
++	err = runDocker(ctx, dockerCli)
++	baconNote = baconAdvice(dockerCli, err)
++	return err
+ }
+ 
+ // getExitCode returns the exit-code to use for the given error.

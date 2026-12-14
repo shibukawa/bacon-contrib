@@ -1,0 +1,74 @@
+diff --git a/cmd/docker/docker.go b/cmd/docker/docker.go
+index f66aac1..729b3ad 100644
+--- a/cmd/docker/docker.go
++++ b/cmd/docker/docker.go
+@@ -30,6 +30,7 @@
+ 	cliflags "github.com/docker/cli/cli/flags"
+ 	"github.com/docker/cli/cli/version"
+ 	platformsignals "github.com/docker/cli/cmd/docker/internal/signals"
++	"github.com/moby/moby/client"
+ 	"github.com/moby/moby/client/pkg/versions"
+ 	"github.com/sirupsen/logrus"
+ 	"github.com/spf13/cobra"
+@@ -346,6 +347,15 @@ func tryPluginRun(ctx context.Context, dockerCli command.Cli, cmd *cobra.Command
+ 		}()
+ 	}
+ 
++	// bacon: plugins are built from unchanged sources, so their default host
++	// is that of Docker's own engine. Tell them ours, unless the user chose a
++	// host or a context, which plugins find by themselves.
++	if os.Getenv(client.EnvOverrideHost) == "" && dockerCli.CurrentContext() == command.DefaultContextName {
++		if host := dockerCli.DockerEndpoint().Host; host != "" {
++			plugincmd.Env = append(plugincmd.Env, client.EnvOverrideHost+"="+host)
++		}
++	}
++
+ 	// Set additional environment variables specified by the caller.
+ 	plugincmd.Env = append(plugincmd.Env, envs...)
+ 
+diff --git a/opts/hosts.go b/opts/hosts.go
+index dcbbb7e..f22ed71 100644
+--- a/opts/hosts.go
++++ b/opts/hosts.go
+@@ -24,6 +24,9 @@
+ 	defaultTLSHost = "tcp://" + defaultHTTPHost + ":" + defaultTLSHTTPPort
+ 	// DefaultNamedPipe defines the default named pipe used by docker on Windows
+ 	defaultNamedPipe = `//./pipe/docker_engine`
++	// baconHost is the default host of this build: the address that
++	// "bacon serve" (tct serve) listens on unless it is told another one.
++	baconHost = "tcp://127.0.0.1:2375"
+ 	// hostGatewayName defines a special string which users can append to --add-host
+ 	// to add an extra entry in /etc/hosts that maps host.docker.internal to the host IP
+ 	// TODO Consider moving the hostGatewayName constant defined in docker at
+diff --git a/opts/hosts_unix.go b/opts/hosts_unix.go
+index 7cddd45..904174f 100644
+--- a/opts/hosts_unix.go
++++ b/opts/hosts_unix.go
+@@ -3,7 +3,10 @@
+ package opts
+ 
+ // defaultHost constant defines the default host string used by docker on other hosts than Windows
+-const defaultHost = "unix://" + defaultUnixSocket
++//
++// bacon: where "bacon serve" (tct serve) listens by default, instead of the
++// socket of Docker's own engine.
++const defaultHost = baconHost
+ 
+ // defaultHTTPHost Default HTTP Host used if only port is provided to -H flag e.g. dockerd -H tcp://:8080
+ const defaultHTTPHost = "localhost"
+diff --git a/opts/hosts_windows.go b/opts/hosts_windows.go
+index 1e42a2d..4a3f5c7 100644
+--- a/opts/hosts_windows.go
++++ b/opts/hosts_windows.go
+@@ -1,7 +1,10 @@
+ package opts
+ 
+ // defaultHost constant defines the default host string used by docker on Windows
+-const defaultHost = "npipe://" + defaultNamedPipe
++//
++// bacon: where "bacon serve" (tct serve) listens by default, instead of the
++// named pipe of Docker's own engine.
++const defaultHost = baconHost
+ 
+ // TODO Windows. Identify bug in GOLang 1.5.1+ and/or Windows Server 2016 TP5.
+ // @jhowardmsft, @swernli.
