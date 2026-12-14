@@ -1,0 +1,30 @@
+diff --git a/cli/command/commands/commands.go b/cli/command/commands/commands.go
+index 2b37593..0be02f1 100644
+--- a/cli/command/commands/commands.go
++++ b/cli/command/commands/commands.go
+@@ -1,22 +1,17 @@
+ package commands
+ 
++// bacon: the commands for what bacon does not have are left out: swarm
++// (config, node, secret, service, stack, swarm), engine plugins (plugin) and
++// checkpoints of Docker's kind (checkpoint).
+ import (
+ 	"github.com/docker/cli/cli/command"
+ 	_ "github.com/docker/cli/cli/command/builder"
+-	_ "github.com/docker/cli/cli/command/checkpoint"
+-	_ "github.com/docker/cli/cli/command/config"
+ 	_ "github.com/docker/cli/cli/command/container"
+ 	_ "github.com/docker/cli/cli/command/context"
+ 	_ "github.com/docker/cli/cli/command/image"
+ 	_ "github.com/docker/cli/cli/command/manifest"
+ 	_ "github.com/docker/cli/cli/command/network"
+-	_ "github.com/docker/cli/cli/command/node"
+-	_ "github.com/docker/cli/cli/command/plugin"
+ 	_ "github.com/docker/cli/cli/command/registry"
+-	_ "github.com/docker/cli/cli/command/secret"
+-	_ "github.com/docker/cli/cli/command/service"
+-	_ "github.com/docker/cli/cli/command/stack"
+-	_ "github.com/docker/cli/cli/command/swarm"
+ 	_ "github.com/docker/cli/cli/command/system"
+ 	_ "github.com/docker/cli/cli/command/volume"
+ 	"github.com/docker/cli/internal/commands"

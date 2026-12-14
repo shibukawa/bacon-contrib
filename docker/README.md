@@ -1,0 +1,52 @@
+# docker command for bacon
+
+The `docker` command with the `compose` and `buildx` plugins, built from the
+sources of Docker's CLI so that it works with `bacon serve` (`tct serve`)
+without settings. bacon has the Docker Engine API but no `docker` command of
+its own.
+
+```
+docker(.exe)
+cli-plugins/docker-compose(.exe)
+cli-plugins/docker-buildx(.exe)
+licenses/
+```
+
+Unpack it anywhere and put the directory on `PATH`. The plugins are found
+beside the command.
+
+## What differs from Docker's own build
+
+| Patch | What it does |
+|---|---|
+| `0001-default-host.patch` | The default host is `tcp://127.0.0.1:2375`, where `bacon serve` listens, and plugins are told so. `DOCKER_HOST`, `-H` and contexts work as usual and win |
+| `0002-plugins-beside-the-command.patch` | Plugins are also looked for in `cli-plugins` beside the command, after those of the user in `~/.docker/cli-plugins` |
+| `0003-no-swarm.patch` | Leaves out the commands for what bacon does not have: `swarm`, `service`, `stack`, `node`, `secret`, `config`, `plugin`, `checkpoint` |
+| `0004-help.patch` | `docker --help` says that this build is for bacon and not by Docker |
+
+`docker --version` says `29.10.2+bacon.1` for the first build of 29.10.2.
+compose and buildx are built from unchanged sources.
+
+The programs are built without cgo, for all platforms on one machine. On
+macOS, `docker compose watch` therefore looks for changed files by reading
+the directories again and again, where Docker's build is told by the system.
+The Windows programs have no icon and no version resource.
+
+- `source.json`: the upstream commits, and the Go version that upstream builds with
+- `patches/cli/`: applied in order of name
+- `build.ps1`: builds all platforms into `dist/` (PowerShell 7, Go, git, tar)
+
+## Updating
+
+Put the new versions and commits into `source.json` (the commit that a
+release tag of upstream points to) and build. A patch that does not apply any
+more stops the build; the checks at its end start the command and look for
+each change.
+
+## Releasing
+
+Push a tag `docker-<version of the CLI>-<build number>`, for example
+`docker-29.10.2-1`. The workflow builds all platforms, attests the archives
+and the programs in them, and publishes the release. A released tag is never
+reused: raise the build number instead, also when only compose or buildx
+changed.

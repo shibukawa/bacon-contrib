@@ -1,0 +1,21 @@
+The docker command in this package is built from the Docker CLI
+(https://github.com/docker/cli), Apache License 2.0, with the patches of
+https://github.com/shibukawa/bacon-contrib/tree/main/docker/patches/cli
+applied. The patches were written for bacon, Apache License 2.0. They change:
+
+- the default host: tcp://127.0.0.1:2375, where bacon serve listens, instead
+  of the socket or named pipe of Docker's own engine
+- where plugins are looked for: also in cli-plugins beside the command
+- the commands: those for swarm (config, node, secret, service, stack,
+  swarm), engine plugins (plugin) and checkpoints (checkpoint) are left out
+- the help text, which says that this is not a build by Docker
+
+cli-plugins/docker-compose is built from Docker Compose
+(https://github.com/docker/compose) and cli-plugins/docker-buildx from Buildx
+(https://github.com/docker/buildx), both Apache License 2.0, unchanged.
+
+The licenses and notices of the three programs and of the Go modules that are
+linked into them are in the directories beside this file.
+
+This package is not made, endorsed or supported by Docker, Inc. Docker is a
+trademark of Docker, Inc.
