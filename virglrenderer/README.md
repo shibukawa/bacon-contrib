@@ -11,6 +11,7 @@ calling process, without a render server:
 |---|---|
 | `0001-heap-limit.patch` | [virtx](https://github.com/brekkylab/virtx), Apache-2.0 |
 | `0004-windows.patch` | [virtx](https://github.com/brekkylab/virtx), Apache-2.0 |
+| `1000-blob-gone-callback.patch` | this repository, Apache-2.0: tells the caller before GPU memory that a guest has mapped is freed |
 
 The DLL needs Windows 10 or later and `vulkan-1.dll`, which GPU drivers
 install. Load it at run time; loading fails on a machine without Vulkan.

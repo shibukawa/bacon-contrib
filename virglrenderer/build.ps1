@@ -104,7 +104,7 @@ Write-Output '::group::Check'
 $exports = & $tools['llvm-readobj'] --coff-exports $dlls[0].FullName | Select-String 'Name: (virgl_\w+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
 $imports = & $tools['llvm-readobj'] --coff-imports $dlls[0].FullName | Select-String '^\s+Name: (\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
 Write-Output "imports: $imports" "exports: $($exports.Count) functions"
-foreach ($n in 'init', 'context_create_with_flags', 'submit_cmd', 'resource_create_blob', 'resource_map', 'context_create_fence') {
+foreach ($n in 'init', 'context_create_with_flags', 'submit_cmd', 'resource_create_blob', 'resource_map', 'context_create_fence', 'set_blob_gone_callback') {
     if ("virgl_renderer_$n" -notin $exports) { throw "virgl_renderer_$n is not exported" }
 }
 if ($imports -notcontains 'vulkan-1.dll') { throw 'the DLL does not use vulkan-1.dll: no Venus?' }
