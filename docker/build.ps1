@@ -12,7 +12,7 @@
 param(
     # <upstream version>-<build number>, or dev
     [string] $PackageVersion = 'dev',
-    [string[]] $Platform = @('windows-x64', 'windows-arm64', 'macos-arm64', 'linux-x64')
+    [string[]] $Platform = @('windows-x64', 'windows-arm64', 'macos-arm64', 'linux-x64', 'linux-arm64')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +28,7 @@ $targets = @{
     'windows-arm64' = @{ os = 'windows'; arch = 'arm64'; exe = '.exe' }
     'macos-arm64'   = @{ os = 'darwin'; arch = 'arm64'; exe = '' }
     'linux-x64'     = @{ os = 'linux'; arch = 'amd64'; exe = '' }
+    'linux-arm64'   = @{ os = 'linux'; arch = 'arm64'; exe = '' }
 }
 $Platform = @($Platform | ForEach-Object { $_ -split ',' }) # "pwsh -File" passes a,b as one word
 foreach ($p in $Platform) { if (-not $targets.ContainsKey($p)) { throw "unknown platform $p; known: $($targets.Keys -join ', ')" } }
