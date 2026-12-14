@@ -1,0 +1,81 @@
+diff --git a/cli/command/telemetry_docker.go b/cli/command/telemetry_docker.go
+index d84013d..02a9929 100644
+--- a/cli/command/telemetry_docker.go
++++ b/cli/command/telemetry_docker.go
+@@ -15,8 +15,6 @@
+ 	"unicode"
+ 
+ 	"go.opentelemetry.io/otel"
+-	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
+-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+ 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+ 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+ )
+@@ -91,62 +89,14 @@ func dockerExporterOTLPEndpoint(cli Cli) (endpoint string, secure bool) {
+ 	return endpoint, secure
+ }
+ 
+-func dockerSpanExporter(ctx context.Context, cli Cli) []sdktrace.TracerProviderOption {
+-	endpoint, secure := dockerExporterOTLPEndpoint(cli)
+-	if endpoint == "" {
+-		return nil
+-	}
+-
+-	opts := []otlptracegrpc.Option{
+-		otlptracegrpc.WithEndpoint(endpoint),
+-		// The whole export is bounded by ExportTimeout, which is too short for a retry
+-		// backoff to complete. With retries on, a refused connection (for example a stale
+-		// Docker Desktop socket) waits out the full timeout instead of failing right away.
+-		otlptracegrpc.WithRetry(otlptracegrpc.RetryConfig{Enabled: false}),
+-	}
+-	if !secure {
+-		opts = append(opts, otlptracegrpc.WithInsecure())
+-	}
+-
+-	exp, err := otlptracegrpc.New(ctx, opts...)
+-	if err != nil {
+-		otel.Handle(err)
+-		return nil
+-	}
+-	return []sdktrace.TracerProviderOption{sdktrace.WithBatcher(exp, sdktrace.WithExportTimeout(ExportTimeout))}
+-}
++// bacon: this build sends nothing about its use. Docker's build sends spans
++// and metrics to the address in the context of Docker Desktop, with gRPC,
++// which is a fifth of the program.
+ 
+-func dockerMetricExporter(ctx context.Context, cli Cli) []sdkmetric.Option {
+-	endpoint, secure := dockerExporterOTLPEndpoint(cli)
+-	if endpoint == "" {
+-		return nil
+-	}
+-
+-	opts := []otlpmetricgrpc.Option{
+-		otlpmetricgrpc.WithEndpoint(endpoint),
+-		otlpmetricgrpc.WithRetry(otlpmetricgrpc.RetryConfig{Enabled: false}),
+-	}
+-	if !secure {
+-		opts = append(opts, otlpmetricgrpc.WithInsecure())
+-	}
++func dockerSpanExporter(context.Context, Cli) []sdktrace.TracerProviderOption { return nil }
+ 
+-	exp, err := otlpmetricgrpc.New(ctx, opts...)
+-	if err != nil {
+-		otel.Handle(err)
+-		return nil
+-	}
+-	return []sdkmetric.Option{sdkmetric.WithReader(newCLIReader(exp))}
+-}
++func dockerMetricExporter(context.Context, Cli) []sdkmetric.Option { return nil }
+ 
+-// unixSocketEndpoint converts the unix scheme from URL to
+-// an OTEL endpoint that can be used with the OTLP exporter.
+-//
+-// The OTLP exporter handles unix sockets in a strange way.
+-// It seems to imply they can be used as an environment variable
+-// and are handled properly, but they don't seem to be as the behavior
+-// of the environment variable is to strip the scheme from the endpoint
+-// while the underlying implementation needs the scheme to use the
+-// correct resolver.
+ func unixSocketEndpoint(u *url.URL) string {
+ 	// GRPC does not allow host to be used.
+ 	socketPath := u.Path

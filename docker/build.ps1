@@ -171,6 +171,8 @@ foreach ($p in $Platform) {
         if ($endpoint -ne 'tcp://127.0.0.1:2375') { throw "the default host is $endpoint" }
         & $docker compose version
         & $docker buildx version
+        $drivers = (& $docker buildx create --help) -join ' '
+        if ($drivers -match 'kubernetes') { throw 'buildx still has the kubernetes driver' }
         $PSNativeCommandUseErrorActionPreference = $false
         & $docker swarm init *> $null
         if ($LASTEXITCODE -eq 0) { throw 'docker swarm still exists' }

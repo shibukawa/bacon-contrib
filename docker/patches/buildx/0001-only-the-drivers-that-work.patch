@@ -1,0 +1,20 @@
+diff --git a/cmd/buildx/main.go b/cmd/buildx/main.go
+index 24f68e1..13e945c 100644
+--- a/cmd/buildx/main.go
++++ b/cmd/buildx/main.go
+@@ -23,12 +23,10 @@ import (
+ 	"go.opentelemetry.io/otel"
+ 	"google.golang.org/grpc/codes"
+ 
+-	_ "k8s.io/client-go/plugin/pkg/client/auth/oidc"
+-
+-	_ "github.com/docker/buildx/driver/cloud"
++	// bacon: only the drivers that can work with it. The kubernetes driver
++	// is an eighth of the program; docker-container needs a container with
++	// rights that bacon does not give, and cloud is a service of Docker.
+ 	_ "github.com/docker/buildx/driver/docker"
+-	_ "github.com/docker/buildx/driver/docker-container"
+-	_ "github.com/docker/buildx/driver/kubernetes"
+ 	_ "github.com/docker/buildx/driver/remote"
+ 
+ 	// Use custom grpc codec to utilize vtprotobuf

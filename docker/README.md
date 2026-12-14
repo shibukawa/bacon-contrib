@@ -29,14 +29,32 @@ command; a link in another directory works if it is a symbolic link.
 
 | Patch | What it does |
 |---|---|
-| `0001-default-host.patch` | The default host is `tcp://127.0.0.1:2375`, where `bacon serve` listens, and plugins are told so. `DOCKER_HOST`, `-H` and contexts work as usual and win |
-| `0002-plugins-beside-the-command.patch` | Plugins are also looked for in `cli-plugins` beside the command, after those of the user in `~/.docker/cli-plugins` |
-| `0003-no-swarm.patch` | Leaves out the commands for what bacon does not have: `swarm`, `service`, `stack`, `node`, `secret`, `config`, `plugin`, `checkpoint` |
-| `0004-help.patch` | `docker --help` says that this build is for bacon and not by Docker |
-| `0005-say-what-to-start.patch` | If nothing answers at the default host, the command says that it is the build for bacon and that `tct serve` has to run. If Docker's own engine seems to run, it also says how to use that one: by removing the link named `docker` or installing Docker's command again, or with `-H` |
+| `cli/0001-default-host.patch` | The default host is `tcp://127.0.0.1:2375`, where `bacon serve` listens, and plugins are told so. `DOCKER_HOST`, `-H` and contexts work as usual and win |
+| `cli/0002-plugins-beside-the-command.patch` | Plugins are also looked for in `cli-plugins` beside the command, after those of the user in `~/.docker/cli-plugins` |
+| `cli/0003-no-swarm.patch` | Leaves out the commands for what bacon does not have: `swarm`, `service`, `stack`, `node`, `secret`, `config`, `plugin`, `checkpoint` |
+| `cli/0004-help.patch` | `docker --help` says that this build is for bacon and not by Docker |
+| `cli/0005-say-what-to-start.patch` | If nothing answers at the default host, the command says that it is the build for bacon and that `tct serve` has to run. If Docker's own engine seems to run, it also says how to use that one: by removing the link named `docker` or installing Docker's command again, or with `-H` |
+| `cli/0006-send-no-telemetry.patch` | Nothing about the use of the command is sent. Docker's build sends it to the address that Docker Desktop names, with gRPC, which this build does not contain |
+| `buildx/0001-only-the-drivers-that-work.patch` | Only the drivers `docker` and `remote`. `kubernetes` is left out, and so are `docker-container`, which needs a container with rights that bacon does not give, and `cloud`, a service of Docker |
+| `buildx/0002-aws-credentials-from-the-environment.patch` | For a cache in S3, the credentials are only taken from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, or from the `--cache-to` options, not from profiles, SSO or roles |
 
 `bacon-docker --version` says `29.10.2+bacon.1` for the first build of 29.10.2.
-compose and buildx are built from unchanged sources.
+compose is built from unchanged sources.
+
+Logging in to registries (`login`, `logout`, credential helpers) is all there:
+pulling from and pushing to private repositories needs it.
+
+What is left out makes the package smaller (Linux x64, without the patches
+and with them):
+
+| Program | Docker's sources | This build |
+|---|---|---|
+| `bacon-docker` | 20.6 MB | 18.0 MB |
+| `docker-buildx` | 65.2 MB | 53.8 MB |
+| `docker-compose` | 29.0 MB | 29.0 MB |
+
+A fifth of what is left of buildx is its policy engine (Open Policy Agent),
+which is used all over its sources and stays.
 
 The programs are built without cgo, for all platforms on one machine. On
 macOS, `docker compose watch` therefore looks for changed files by reading
@@ -44,7 +62,7 @@ the directories again and again, where Docker's build is told by the system.
 The Windows programs have no icon and no version resource.
 
 - `source.json`: the upstream commits, and the Go version that upstream builds with
-- `patches/cli/`: applied in order of name
+- `patches/cli/`, `patches/buildx/`: applied in order of name
 - `build.ps1`: builds all platforms into `dist/` (PowerShell 7, Go, git, tar)
 
 ## Updating
