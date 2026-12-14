@@ -1,0 +1,146 @@
+Subject: windows: tell the embedder before the memory of a mapped blob goes away
+
+On Windows a blob is mapped by handing out the context's own mapping (see
+0004-windows.patch), not a second one of a file descriptor. A guest can free
+that memory while it has it mapped: with vkFreeMemory, or by destroying the
+device or the context. The embedder's alias of it in the guest's physical
+address space would then show whatever the host process maps there next.
+
+virgl_renderer_set_blob_gone_callback() sets a function that is called before
+the memory goes, so that the embedder can remove the alias.
+
+Written for bacon, Apache License 2.0.
+---
+diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+index 530b1a3e..89b95b5e 100644
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -197,8 +197,12 @@ vkr_context_free_resource(struct hash_entry *entry)
+    struct vkr_resource *res = entry->data;
+    if (res->fd_valid)
+       close(res->u.fd);
+-   else if (res->u.data)
++   else if (res->u.data) {
++#ifdef _WIN32
++      virgl_blob_gone(res->u.data);
++#endif
+       munmap(res->u.data, res->size);
++   }
+    free(res);
+ }
+ 
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index 7dac42a7..9ced10d3 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -236,6 +236,9 @@ vkr_device_object_destroy(struct vkr_context *ctx,
+          vk->DestroyFence(device, obj->handle.fence, NULL);
+          break;
+       case VK_OBJECT_TYPE_DEVICE_MEMORY:
++#ifdef _WIN32
++         virgl_blob_gone(((struct vkr_device_memory *)obj)->map_ptr);
++#endif
+          vk->FreeMemory(device, obj->handle.device_memory, NULL);
+          break;
+       case VK_OBJECT_TYPE_BUFFER:
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index 96967ac2..863971b2 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -713,6 +713,7 @@ vkr_dispatch_vkFreeMemory(struct vn_dispatch_context *dispatch,
+ 
+ #ifdef _WIN32
+    if (mem->exported) {
++      virgl_blob_gone(mem->map_ptr);
+       vkUnmapMemory(mem->device->base.handle.device, mem->base.handle.device_memory);
+    }
+ #endif
+@@ -959,6 +960,7 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+       vulkan_info.memory_type_index = mem->memory_type_index;
+ 
+       mem->exported = true;
++      mem->map_ptr = ptr;
+ 
+       *out_blob = (struct virgl_context_blob){
+          .type = fd_type,
+diff --git a/src/venus/vkr_device_memory.h b/src/venus/vkr_device_memory.h
+index 39ac8fbc..599e634a 100644
+--- a/src/venus/vkr_device_memory.h
++++ b/src/venus/vkr_device_memory.h
+@@ -34,6 +34,10 @@ struct vkr_device_memory {
+    uint32_t memory_type_index;
+ 
+    bool exported;
++#ifdef _WIN32
++   /* what vkMapMemory gave for the blob, if exported */
++   void *map_ptr;
++#endif
+ };
+ VKR_DEFINE_OBJECT_CAST(device_memory, VK_OBJECT_TYPE_DEVICE_MEMORY, VkDeviceMemory)
+ 
+diff --git a/src/virgl_resource.h b/src/virgl_resource.h
+index 04b3c77e..c1a96082 100644
+--- a/src/virgl_resource.h
++++ b/src/virgl_resource.h
+@@ -175,4 +175,10 @@ virgl_resource_detach_iov(struct virgl_resource *res);
+ enum virgl_resource_fd_type
+ virgl_resource_export_fd(struct virgl_resource *res, int *fd);
+ 
++#ifdef _WIN32
++/* Tells the embedder that the memory of a mapped blob is about to go away. */
++void
++virgl_blob_gone(void *map);
++#endif
++
+ #endif /* VIRGL_RESOURCE_H */
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index 3a9d04d9..4c0df04b 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -1578,6 +1578,21 @@ int virgl_renderer_resource_map_fixed(uint32_t res_handle, void *addr)
+    return 0;
+ }
+ 
++#ifdef _WIN32
++static virgl_renderer_blob_gone_callback blob_gone;
++
++void virgl_renderer_set_blob_gone_callback(virgl_renderer_blob_gone_callback cb)
++{
++   blob_gone = cb;
++}
++
++void virgl_blob_gone(void *map)
++{
++   if (blob_gone && map)
++      blob_gone(map);
++}
++#endif
++
+ int virgl_renderer_resource_unmap(uint32_t res_handle)
+ {
+    TRACE_FUNC();
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index ce3aa70d..2ec97e05 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -486,6 +486,20 @@ VIRGL_EXPORT int virgl_renderer_context_get_poll_fd(uint32_t ctx_id);
+ VIRGL_EXPORT int
+ virgl_renderer_resource_map_fixed(uint32_t res_handle, void *addr);
+ 
++#ifdef _WIN32
++/*
++ * A blob mapped by virgl_renderer_resource_map() is memory that belongs to the
++ * context, and a guest can free it (vkFreeMemory) while it is still mapped.
++ * The callback runs just before such memory goes away, with the pointer that
++ * virgl_renderer_resource_map() gave, so that the caller can take it out of the
++ * guest's address space first. It runs on any thread and must not call back
++ * into virglrenderer. Set it before the first context is created.
++ */
++typedef void (*virgl_renderer_blob_gone_callback)(void *map);
++VIRGL_EXPORT void
++virgl_renderer_set_blob_gone_callback(virgl_renderer_blob_gone_callback cb);
++#endif
++
+ /*
+  * These are unstable APIs for development only. Use these for development/testing purposes
+  * only, not in production

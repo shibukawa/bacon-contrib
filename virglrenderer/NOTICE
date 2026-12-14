@@ -1,0 +1,9 @@
+virglrenderer.dll is built from virglrenderer
+(https://gitlab.freedesktop.org/virgl/virglrenderer), MIT license, with the
+patches of https://github.com/shibukawa/bacon-contrib/tree/main/virglrenderer/patches
+applied.
+
+The patches 0001 and 0004 are from virtx (https://github.com/brekkylab/virtx, at commit
+7ef8d91f4f3dc40fc3e6ff9fa676a9316557bd39), Apache License 2.0, unchanged.
+The in-process Venus context in them is by Sergio Lopez. The other patches were
+written for bacon, Apache License 2.0.
