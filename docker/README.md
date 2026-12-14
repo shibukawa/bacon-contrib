@@ -37,6 +37,7 @@ command; a link in another directory works if it is a symbolic link.
 | `cli/0006-send-no-telemetry.patch` | Nothing about the use of the command is sent. Docker's build sends it to the address that Docker Desktop names, with gRPC, which this build does not contain |
 | `buildx/0001-only-the-drivers-that-work.patch` | Only the drivers `docker` and `remote`. `kubernetes` is left out, and so are `docker-container`, which needs a container with rights that bacon does not give, and `cloud`, a service of Docker |
 | `buildx/0002-aws-credentials-from-the-environment.patch` | For a cache in S3, the credentials are only taken from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, or from the `--cache-to` options, not from profiles, SSO or roles |
+| `buildx/0003-no-policy-engine.patch` | No engine for build policies (rules in Rego about which images and other sources a build may use, evaluated by the Open Policy Agent). The `policy` commands are gone, and a build with a policy, from `--policy` or from a file beside the Dockerfile, fails and says why instead of skipping it; `--policy disabled=true` builds without. Attestations (`--provenance`, `--sbom`, `--attest`), signature checks and `replay` stay |
 
 `bacon-docker --version` says `29.10.2+bacon.1` for the first build of 29.10.2.
 compose is built from unchanged sources.
@@ -50,11 +51,8 @@ and with them):
 | Program | Docker's sources | This build |
 |---|---|---|
 | `bacon-docker` | 20.6 MB | 18.0 MB |
-| `docker-buildx` | 65.2 MB | 53.8 MB |
+| `docker-buildx` | 65.2 MB | 39.7 MB |
 | `docker-compose` | 29.0 MB | 29.0 MB |
-
-A fifth of what is left of buildx is its policy engine (Open Policy Agent),
-which is used all over its sources and stays.
 
 The programs are built without cgo, for all platforms on one machine. On
 macOS, `docker compose watch` therefore looks for changed files by reading

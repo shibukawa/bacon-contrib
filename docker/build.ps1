@@ -173,6 +173,11 @@ foreach ($p in $Platform) {
         & $docker buildx version
         $drivers = (& $docker buildx create --help) -join ' '
         if ($drivers -match 'kubernetes') { throw 'buildx still has the kubernetes driver' }
+        if (((& $docker buildx --help) -join "`n") -match '(?m)^\s+policy\s') { throw 'buildx still has the policy commands' }
+        $build = (& $docker buildx build --help) -join ' '
+        foreach ($o in '--attest', '--provenance', '--sbom', '--policy') {
+            if ($build -notlike "*$o *") { throw "buildx build has no $o" }
+        }
         $PSNativeCommandUseErrorActionPreference = $false
         & $docker swarm init *> $null
         if ($LASTEXITCODE -eq 0) { throw 'docker swarm still exists' }

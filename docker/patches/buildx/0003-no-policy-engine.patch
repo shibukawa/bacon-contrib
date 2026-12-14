@@ -1,0 +1,3059 @@
+diff --git a/commands/root.go b/commands/root.go
+index 38e3fd3..d89fc1f 100644
+--- a/commands/root.go
++++ b/commands/root.go
+@@ -7,7 +7,6 @@ import (
+ 
+ 	historycmd "github.com/docker/buildx/commands/history"
+ 	imagetoolscmd "github.com/docker/buildx/commands/imagetools"
+-	policycmd "github.com/docker/buildx/commands/policy"
+ 	replaycmd "github.com/docker/buildx/commands/replay"
+ 	"github.com/docker/buildx/util/cobrautil/completion"
+ 	"github.com/docker/buildx/util/confutil"
+@@ -129,7 +128,7 @@ func addCommands(cmd *cobra.Command, opts *rootOptions, dockerCli command.Cli) {
+ 		installCmd(dockerCli),
+ 		uninstallCmd(dockerCli),
+ 		versionCmd(dockerCli),
+-		policycmd.RootCmd(cmd, dockerCli, policycmd.RootOptions{Builder: &opts.builder}),
++		// bacon: no "policy" commands, as there is no engine for policies (policy/bacon.go).
+ 		pruneCmd(dockerCli, opts),
+ 		duCmd(dockerCli, opts),
+ 		imagetoolscmd.RootCmd(cmd, dockerCli, imagetoolscmd.RootOptions{Builder: &opts.builder}),
+diff --git a/policy/bacon.go b/policy/bacon.go
+new file mode 100644
+index 0000000..955a9b9
+--- /dev/null
++++ b/policy/bacon.go
+@@ -0,0 +1,115 @@
++package policy
++
++import (
++	"context"
++	"io/fs"
++	"maps"
++	"strings"
++
++	"github.com/distribution/reference"
++	"github.com/docker/buildx/util/sourcemeta"
++	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
++	"github.com/moby/buildkit/solver/pb"
++	"github.com/moby/buildkit/sourcepolicy/policysession"
++	"github.com/opencontainers/go-digest"
++	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
++	"github.com/pkg/errors"
++	"github.com/sirupsen/logrus"
++)
++
++// bacon: this build has no engine for policies. Docker's build evaluates
++// them, written in Rego, with the Open Policy Agent, which is a fifth of the
++// program. What follows is what the rest of buildx needs of the files that
++// used it (validate.go, funcs.go, tester.go, builtins.go, builtin_module.go).
++//
++// A policy is never skipped in silence: a build that has one fails and says
++// why. Builds without a policy, which is what bacon is used for, are as before.
++
++type Policy struct {
++	opt Opt
++}
++
++const maxResolveIterations = 10
++
++type Opt struct {
++	Files            []File
++	Env              Env
++	Log              func(logrus.Level, string)
++	FS               func() (fs.StatFS, func() error, error)
++	VerifierProvider PolicyVerifierProvider
++	DefaultPlatform  *ocispecs.Platform
++	SourceResolver   *sourcemeta.Resolver
++}
++
++type File struct {
++	Filename string
++	Data     []byte
++}
++
++var _ policysession.PolicyCallback = (&Policy{}).CheckPolicy
++
++func NewPolicy(opt Opt) *Policy { return &Policy{opt: opt} }
++
++// noEngine is the error of everything that would evaluate a policy.
++func (p *Policy) noEngine() error {
++	var names []string
++	if p != nil {
++		for _, f := range p.opt.Files {
++			names = append(names, f.Filename)
++		}
++	}
++	what := "a policy"
++	if len(names) > 0 {
++		what = "the policy " + strings.Join(names, ", ")
++	}
++	return errors.Errorf("this buildx was built for bacon without the engine that evaluates policies, so it cannot check %s. "+
++		"Build with Docker's own buildx, or without the policy: --policy disabled=true", what)
++}
++
++func (p *Policy) IsPolicyError(error) bool { return false }
++
++func (p *Policy) CheckPolicy(context.Context, *policysession.CheckPolicyRequest) (*policysession.DecisionResponse, *gwpb.ResolveSourceMetaRequest, error) {
++	return nil, nil, p.noEngine()
++}
++
++func (p *Policy) CheckCaps(context.Context) (Caps, error) { return nil, p.noEngine() }
++
++func AddPinToImage(src *pb.SourceOp, dgst digest.Digest) (*pb.SourceOp, error) {
++	id, ok := strings.CutPrefix(src.Identifier, "docker-image://")
++	if !ok {
++		return nil, errors.Errorf("cannot pin non-image source: %q", src.Identifier)
++	}
++
++	ref, err := reference.ParseNormalizedNamed(id)
++	if err != nil {
++		return nil, errors.Wrapf(err, "failed parsing image reference %q", id)
++	}
++
++	newRef, err := reference.WithDigest(ref, dgst)
++	if err != nil {
++		return nil, errors.Wrapf(err, "failed adding digest to image reference %q", id)
++	}
++	attrs := maps.Clone(src.Attrs)
++	if attrs == nil {
++		attrs = make(map[string]string)
++	}
++	attrs["image.checksum"] = dgst.String()
++
++	return &pb.SourceOp{
++		Identifier: "docker-image://" + newRef.String(),
++		Attrs:      attrs,
++	}, nil
++}
++
++// What turns a source into the input of a policy is only reached from the
++// commands "buildx policy", which this build does not have.
++
++func sourceToInput(context.Context, PolicyVerifierProvider, *gwpb.ResolveSourceMetaResponse, *ocispecs.Platform, func(logrus.Level, string)) (Input, []string, error) {
++	return Input{}, nil, (*Policy)(nil).noEngine()
++}
++
++func AddUnknownsWithLogger(func(logrus.Level, string), *gwpb.ResolveSourceMetaRequest, []string) error {
++	return (*Policy)(nil).noEngine()
++}
++
++func hasHTTPUnknowns([]string) bool { return false }
+diff --git a/policy/builtin_module.go b/policy/builtin_module.go
+deleted file mode 100644
+index 03513d0..0000000
+--- a/policy/builtin_module.go
++++ /dev/null
+@@ -1,18 +0,0 @@
+-package policy
+-
+-import (
+-	_ "embed"
+-
+-	"github.com/open-policy-agent/opa/v1/ast"
+-)
+-
+-const builtinPolicyModuleFilename = "builtin/buildx_defaults.rego"
+-
+-//go:embed builtins.rego
+-var builtinPolicyModule string
+-
+-func builtinPolicyModuleAST() (*ast.Module, error) {
+-	return ast.ParseModuleWithOpts(builtinPolicyModuleFilename, builtinPolicyModule, ast.ParserOptions{
+-		RegoVersion: ast.RegoV1,
+-	})
+-}
+diff --git a/policy/builtins.go b/policy/builtins.go
+deleted file mode 100644
+index 1c061fc..0000000
+--- a/policy/builtins.go
++++ /dev/null
+@@ -1,214 +0,0 @@
+-package policy
+-
+-import "github.com/open-policy-agent/opa/v1/ast"
+-
+-func builtins(funcs []fun) []*ast.Builtin {
+-	defaultBuiltins := []*ast.Builtin{
+-		ast.Equality,
+-
+-		// Assignment (":=")
+-		ast.Assign,
+-
+-		// Membership, infix "in": `x in xs`
+-		ast.Member,
+-		ast.MemberWithKey,
+-
+-		// Comparisons
+-		ast.GreaterThan,
+-		ast.GreaterThanEq,
+-		ast.LessThan,
+-		ast.LessThanEq,
+-		ast.NotEqual,
+-		ast.Equal,
+-
+-		// Arithmetic
+-		ast.Plus,
+-		ast.Minus,
+-		ast.Multiply,
+-		ast.Divide,
+-		ast.Ceil,
+-		ast.Floor,
+-		ast.Round,
+-		ast.Abs,
+-		ast.Rem,
+-
+-		// Bitwise Arithmetic
+-		ast.BitsOr,
+-		ast.BitsAnd,
+-		ast.BitsNegate,
+-		ast.BitsXOr,
+-		ast.BitsShiftLeft,
+-		ast.BitsShiftRight,
+-
+-		// Binary
+-		ast.And,
+-		ast.Or,
+-
+-		// Aggregates
+-		ast.Count,
+-		ast.Sum,
+-		ast.Product,
+-		ast.Max,
+-		ast.Min,
+-		ast.Any,
+-		ast.All,
+-
+-		// Arrays
+-		ast.ArrayConcat,
+-		ast.ArrayFlatten,
+-		ast.ArraySlice,
+-		ast.ArrayReverse,
+-
+-		// Conversions
+-		ast.ToNumber,
+-
+-		// Casts (DEPRECATED)
+-		ast.CastObject,
+-		ast.CastNull,
+-		ast.CastBoolean,
+-		ast.CastString,
+-		ast.CastSet,
+-		ast.CastArray,
+-
+-		// Regular Expressions
+-		ast.RegexIsValid,
+-		ast.RegexMatch,
+-		ast.RegexMatchDeprecated,
+-		ast.RegexSplit,
+-		ast.GlobsMatch,
+-		ast.RegexTemplateMatch,
+-		ast.RegexFind,
+-		ast.RegexFindAllStringSubmatch,
+-		ast.RegexReplace,
+-
+-		// Sets
+-		ast.SetDiff,
+-		ast.Intersection,
+-		ast.Union,
+-
+-		// Strings
+-		ast.AnyPrefixMatch,
+-		ast.AnySuffixMatch,
+-		ast.Concat,
+-		ast.FormatInt,
+-		ast.IndexOf,
+-		ast.IndexOfN,
+-		ast.Substring,
+-		ast.Lower,
+-		ast.Upper,
+-		ast.Contains,
+-		ast.StringCount,
+-		ast.StartsWith,
+-		ast.EndsWith,
+-		ast.Split,
+-		ast.Replace,
+-		ast.ReplaceN,
+-		ast.Trim,
+-		ast.TrimLeft,
+-		ast.TrimPrefix,
+-		ast.TrimRight,
+-		ast.TrimSuffix,
+-		ast.TrimSpace,
+-		ast.Sprintf,
+-		ast.StringReverse,
+-		ast.RenderTemplate,
+-
+-		// Numbers
+-		ast.NumbersRange,
+-		ast.NumbersRangeStep,
+-		ast.RandIntn,
+-
+-		// Encoding
+-		ast.JSONMarshal,
+-		ast.JSONMarshalWithOptions,
+-		ast.JSONUnmarshal,
+-		ast.JSONIsValid,
+-		ast.Base64Encode,
+-		ast.Base64Decode,
+-		ast.Base64IsValid,
+-		ast.Base64UrlEncode,
+-		ast.Base64UrlEncodeNoPad,
+-		ast.Base64UrlDecode,
+-		ast.URLQueryDecode,
+-		ast.URLQueryEncode,
+-		ast.URLQueryEncodeObject,
+-		ast.URLQueryDecodeObject,
+-		ast.YAMLMarshal,
+-		ast.YAMLUnmarshal,
+-		ast.YAMLIsValid,
+-		ast.HexEncode,
+-		ast.HexDecode,
+-
+-		// Object Manipulation
+-		ast.ObjectUnion,
+-		ast.ObjectUnionN,
+-		ast.ObjectRemove,
+-		ast.ObjectFilter,
+-		ast.ObjectGet,
+-		ast.ObjectKeys,
+-		ast.ObjectSubset,
+-
+-		// JSON Object Manipulation
+-		ast.JSONFilter,
+-		ast.JSONRemove,
+-		ast.JSONPatch,
+-
+-		// Time
+-		ast.NowNanos,
+-		ast.ParseNanos,
+-		ast.ParseRFC3339Nanos,
+-		ast.ParseDurationNanos,
+-		ast.Format,
+-		ast.Date,
+-		ast.Clock,
+-		ast.Weekday,
+-		ast.AddDate,
+-		ast.Diff,
+-
+-		// Sort
+-		ast.Sort,
+-
+-		// Types
+-		ast.IsNumber,
+-		ast.IsString,
+-		ast.IsBoolean,
+-		ast.IsArray,
+-		ast.IsSet,
+-		ast.IsObject,
+-		ast.IsNull,
+-		ast.TypeNameBuiltin,
+-
+-		// Glob
+-		ast.GlobMatch,
+-		ast.GlobQuoteMeta,
+-
+-		// Units
+-		ast.UnitsParse,
+-		ast.UnitsParseBytes,
+-
+-		// UUIDs
+-		ast.UUIDRFC4122,
+-		ast.UUIDParse,
+-
+-		// SemVers
+-		ast.SemVerIsValid,
+-		ast.SemVerCompare,
+-
+-		// Printing
+-		ast.Print,
+-		ast.InternalPrint,
+-
+-		// Internal implementation for template strings.
+-		ast.InternalTemplateString,
+-	}
+-
+-	b := make([]*ast.Builtin, 0, len(defaultBuiltins)+len(funcs))
+-	b = append(b, defaultBuiltins...)
+-	for _, f := range funcs {
+-		b = append(b, &ast.Builtin{
+-			Name: f.decl.Name,
+-			Decl: f.decl.Decl,
+-		})
+-	}
+-	return b
+-}
+diff --git a/policy/funcs.go b/policy/funcs.go
+deleted file mode 100644
+index fc673b7..0000000
+--- a/policy/funcs.go
++++ /dev/null
+@@ -1,693 +0,0 @@
+-package policy
+-
+-import (
+-	"bytes"
+-	"context"
+-	"crypto"
+-	"encoding/json"
+-	"fmt"
+-	"io"
+-	"maps"
+-	"net/url"
+-	"slices"
+-	"strings"
+-
+-	"github.com/distribution/reference"
+-	"github.com/golang/snappy"
+-	slsa1 "github.com/in-toto/in-toto-golang/in_toto/slsa_provenance/v1"
+-	"github.com/moby/buildkit/client/llb"
+-	gwclient "github.com/moby/buildkit/frontend/gateway/client"
+-	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
+-	"github.com/moby/buildkit/solver/pb"
+-	"github.com/moby/buildkit/util/gitutil/gitsign"
+-	"github.com/moby/buildkit/util/pgpsign"
+-	"github.com/open-policy-agent/opa/v1/ast"
+-	"github.com/open-policy-agent/opa/v1/rego"
+-	"github.com/open-policy-agent/opa/v1/types"
+-	"github.com/opencontainers/go-digest"
+-	"github.com/pkg/errors"
+-	"github.com/sirupsen/logrus"
+-)
+-
+-const (
+-	funcLoadJSON               = "load_json"
+-	funcVerifyGitSignature     = "verify_git_signature"
+-	funcVerifyHTTPPGPSignature = "verify_http_pgp_signature"
+-	funcPinImage               = "pin_image"
+-	funcArtifactAttestation    = "artifact_attestation"
+-	funcGithubAttestation      = "github_attestation"
+-)
+-
+-func (p *Policy) initBuiltinFuncs() {
+-	builtinLoadJSON := &rego.Function{
+-		Name: funcLoadJSON,
+-		Decl: types.NewFunction(
+-			types.Args(
+-				types.S,
+-			),
+-			types.A,
+-		),
+-		Memoize: true,
+-	}
+-	p.funcs = append(p.funcs, fun{
+-		decl: builtinLoadJSON,
+-		impl: funcNoInput(rego.Function1(builtinLoadJSON, p.builtinLoadJSONImpl)),
+-	})
+-
+-	verifyGitSignature := &rego.Function{
+-		Name: funcVerifyGitSignature,
+-		Decl: types.NewFunction(
+-			types.Args(
+-				types.A,
+-				types.S,
+-			),
+-			types.B,
+-		),
+-		Memoize: false, // TODO:optimize
+-	}
+-	p.funcs = append(p.funcs, fun{
+-		decl: verifyGitSignature,
+-		impl: func(s *state) func(*rego.Rego) {
+-			return rego.Function2(verifyGitSignature, func(bctx rego.BuiltinContext, a1 *ast.Term, a2 *ast.Term) (*ast.Term, error) {
+-				return p.builtinVerifyGitSignatureImpl(bctx, a1, a2, s)
+-			})
+-		},
+-	})
+-
+-	verifyHTTPPGPSignature := &rego.Function{
+-		Name: funcVerifyHTTPPGPSignature,
+-		Decl: types.NewFunction(
+-			types.Args(
+-				types.A,
+-				types.S,
+-				types.S,
+-			),
+-			types.B,
+-		),
+-		Memoize: false, // TODO:optimize
+-	}
+-	p.funcs = append(p.funcs, fun{
+-		decl: verifyHTTPPGPSignature,
+-		impl: func(s *state) func(*rego.Rego) {
+-			return rego.Function3(verifyHTTPPGPSignature, func(bctx rego.BuiltinContext, a1 *ast.Term, a2 *ast.Term, a3 *ast.Term) (*ast.Term, error) {
+-				return p.builtinVerifyHTTPPGPSignatureImpl(bctx, a1, a2, a3, s)
+-			})
+-		},
+-	})
+-
+-	pinImageDigest := &rego.Function{
+-		Name: funcPinImage,
+-		Decl: types.NewFunction(
+-			types.Args(
+-				types.A,
+-				types.S,
+-			),
+-			types.B,
+-		),
+-		Memoize: false, // TODO: optimize
+-	}
+-
+-	p.funcs = append(p.funcs, fun{
+-		decl: pinImageDigest,
+-		impl: func(s *state) func(*rego.Rego) {
+-			return rego.Function2(pinImageDigest, func(bctx rego.BuiltinContext, a1 *ast.Term, a2 *ast.Term) (*ast.Term, error) {
+-				return p.builtinPinImageImpl(bctx, a1, a2, s)
+-			})
+-		},
+-	})
+-
+-	artifactAttestation := &rego.Function{
+-		Name: funcArtifactAttestation,
+-		Decl: types.NewFunction(
+-			types.Args(
+-				types.A,
+-				types.S,
+-			),
+-			types.A,
+-		),
+-		Memoize: false,
+-	}
+-	p.funcs = append(p.funcs, fun{
+-		decl: artifactAttestation,
+-		impl: func(s *state) func(*rego.Rego) {
+-			return rego.Function2(artifactAttestation, func(bctx rego.BuiltinContext, a1 *ast.Term, a2 *ast.Term) (*ast.Term, error) {
+-				return p.builtinArtifactAttestationImpl(bctx, a1, a2, s)
+-			})
+-		},
+-	})
+-
+-	githubAttestation := &rego.Function{
+-		Name: funcGithubAttestation,
+-		Decl: types.NewFunction(
+-			types.Args(
+-				types.A,
+-				types.S,
+-			),
+-			types.A,
+-		),
+-		Memoize: false,
+-	}
+-	p.funcs = append(p.funcs, fun{
+-		decl: githubAttestation,
+-		impl: func(s *state) func(*rego.Rego) {
+-			return rego.Function2(githubAttestation, func(bctx rego.BuiltinContext, a1 *ast.Term, a2 *ast.Term) (*ast.Term, error) {
+-				return p.builtinGithubAttestationImpl(bctx, a1, a2, s)
+-			})
+-		},
+-	})
+-}
+-
+-func (p *Policy) builtinGithubAttestationImpl(bctx rego.BuiltinContext, a1, a2 *ast.Term, s *state) (*ast.Term, error) {
+-	inp := s.Input
+-	if inp.HTTP == nil {
+-		return nil, nil
+-	}
+-
+-	obja, ok := a1.Value.(ast.Object)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected object, got %T", funcGithubAttestation, a1.Value)
+-	}
+-
+-	httpValue, err := ast.InterfaceToValue(inp.HTTP)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: failed converting object to interface", funcGithubAttestation)
+-	}
+-
+-	if obja.Compare(httpValue) != 0 {
+-		return nil, errors.Errorf("%s: first argument is not the same as input http", funcGithubAttestation)
+-	}
+-
+-	repo, ok := a2.Value.(ast.String)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected repository name string, got %T", funcGithubAttestation, a2.Value)
+-	}
+-
+-	if inp.HTTP.Checksum == "" {
+-		s.addUnknown(funcGithubAttestation)
+-		return nil, nil
+-	}
+-
+-	if p.opt.SourceResolver == nil {
+-		return nil, errors.Errorf("%s: source resolver is not configured", funcGithubAttestation)
+-	}
+-	if p.opt.VerifierProvider == nil {
+-		return nil, errors.Errorf("%s: policy verifier is not configured", funcGithubAttestation)
+-	}
+-
+-	dgst, err := digest.Parse(inp.HTTP.Checksum)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: invalid checksum", funcGithubAttestation)
+-	}
+-
+-	v, err := p.opt.VerifierProvider()
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: getting policy verifier", funcGithubAttestation)
+-	}
+-
+-	bundles, err := p.readGitHubAttestationBundles(bctx.Context, string(repo), dgst)
+-	if err != nil {
+-		p.log(logrus.InfoLevel, "%s: failed reading bundles for %s@%s: %v", funcGithubAttestation, repo, dgst, err)
+-		return nil, nil
+-	}
+-	if len(bundles) == 0 {
+-		p.log(logrus.InfoLevel, "%s: no bundle found for %s@%s", funcGithubAttestation, repo, dgst)
+-		return nil, nil
+-	}
+-
+-	for _, bundleBytes := range bundles {
+-		siRaw, err := v.VerifyArtifact(bctx.Context, dgst, bundleBytes)
+-		if err != nil {
+-			p.log(logrus.InfoLevel, "%s: failed verifying bundle for %s@%s: %v", funcGithubAttestation, repo, dgst, err)
+-			continue
+-		}
+-		si := toAttestationSignature(siRaw)
+-		astVal, err := ast.InterfaceToValue(si)
+-		if err != nil {
+-			return nil, errors.Wrapf(err, "%s: failed converting verification result", funcGithubAttestation)
+-		}
+-		return ast.NewTerm(astVal), nil
+-	}
+-
+-	return nil, nil
+-}
+-
+-func (p *Policy) readGitHubAttestationBundles(ctx context.Context, repo string, dgst digest.Digest) ([][]byte, error) {
+-	const (
+-		attestationFilename = "attestation.json"
+-		bundleFilename      = "bundle.json"
+-	)
+-
+-	u := fmt.Sprintf(
+-		"https://api.github.com/repos/%s/attestations/%s?predicate_type=%s",
+-		repo,
+-		dgst.String(),
+-		url.QueryEscape(slsa1.PredicateSLSAProvenance),
+-	)
+-	st := llb.HTTP(
+-		u,
+-		llb.Filename(attestationFilename),
+-		llb.WithCustomNamef("[policy] fetch GitHub attestation %s@%s", repo, dgst.String()),
+-		llb.Header(llb.HTTPHeader{
+-			Accept: "application/vnd.github+json",
+-		}),
+-	)
+-	ref, err := p.opt.SourceResolver.ResolveState(ctx, st)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "resolve GitHub attestation request")
+-	}
+-
+-	raw, err := ref.ReadFile(ctx, gwclient.ReadRequest{Filename: attestationFilename})
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "read GitHub attestation response")
+-	}
+-
+-	bundles, bundleURLs := githubAttestationBundlesFromResponse(raw)
+-	p.log(logrus.InfoLevel, "%s: fetched %d inline bundles and %d bundle URLs from %s", funcGithubAttestation, len(bundles), len(bundleURLs), u)
+-	for _, bu := range bundleURLs {
+-		// bundle_url is a signed URL to the bundle payload.
+-		st := llb.HTTP(
+-			bu,
+-			llb.Filename(bundleFilename),
+-			llb.WithCustomNamef("[policy] fetch GitHub attestation bundle %s", stripRawQuery(bu)),
+-		)
+-		ref, err := p.opt.SourceResolver.ResolveState(ctx, st)
+-		if err != nil {
+-			p.log(logrus.InfoLevel, "%s: failed fetching bundle_url %s: %v", funcGithubAttestation, bu, err)
+-			continue
+-		}
+-		bundleRaw, err := ref.ReadFile(ctx, gwclient.ReadRequest{Filename: bundleFilename})
+-		if err != nil {
+-			p.log(logrus.InfoLevel, "%s: failed reading bundle_url %s: %v", funcGithubAttestation, bu, err)
+-			continue
+-		}
+-		bundleRaw = bytes.TrimSpace(bundleRaw)
+-		if len(bundleRaw) == 0 || bytes.Equal(bundleRaw, []byte("null")) {
+-			continue
+-		}
+-		if shouldDecodeSnappyBundleURL(bu) {
+-			decoded, err := snappy.Decode(nil, bundleRaw)
+-			if err != nil {
+-				p.log(logrus.InfoLevel, "%s: failed decoding snappy bundle_url %s: %v", funcGithubAttestation, bu, err)
+-				continue
+-			}
+-			bundleRaw = decoded
+-		}
+-		bundles = append(bundles, bundleRaw)
+-	}
+-	return bundles, nil
+-}
+-
+-func githubAttestationBundlesFromResponse(raw []byte) ([][]byte, []string) {
+-	t := bytes.TrimSpace(raw)
+-	if len(t) == 0 {
+-		return nil, nil
+-	}
+-
+-	var parsed struct {
+-		Attestations []struct {
+-			Bundle    json.RawMessage `json:"bundle"`
+-			BundleURL string          `json:"bundle_url"`
+-		} `json:"attestations"`
+-	}
+-	if err := json.Unmarshal(t, &parsed); err != nil {
+-		return nil, nil
+-	}
+-	out := make([][]byte, 0, len(parsed.Attestations))
+-	bundleURLs := make([]string, 0, len(parsed.Attestations))
+-	appendCandidate := func(dt []byte) {
+-		dt = bytes.TrimSpace(dt)
+-		if len(dt) == 0 || bytes.Equal(dt, []byte("null")) {
+-			return
+-		}
+-		out = append(out, dt)
+-	}
+-	for _, a := range parsed.Attestations {
+-		appendCandidate(a.Bundle)
+-		if a.BundleURL != "" {
+-			bundleURLs = append(bundleURLs, a.BundleURL)
+-		}
+-	}
+-	return out, bundleURLs
+-}
+-
+-func shouldDecodeSnappyBundleURL(rawURL string) bool {
+-	u, err := url.Parse(rawURL)
+-	if err != nil {
+-		return false
+-	}
+-	return strings.HasSuffix(u.Path, ".json.sn")
+-}
+-
+-func stripRawQuery(rawURL string) string {
+-	u, err := url.Parse(rawURL)
+-	if err != nil {
+-		return rawURL
+-	}
+-	u.RawQuery = ""
+-	return u.String()
+-}
+-
+-func (p *Policy) builtinArtifactAttestationImpl(bctx rego.BuiltinContext, a1, a2 *ast.Term, s *state) (*ast.Term, error) {
+-	inp := s.Input
+-	if inp.HTTP == nil {
+-		return nil, nil
+-	}
+-
+-	obja, ok := a1.Value.(ast.Object)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected object, got %T", funcArtifactAttestation, a1.Value)
+-	}
+-
+-	httpValue, err := ast.InterfaceToValue(inp.HTTP)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: failed converting object to interface", funcArtifactAttestation)
+-	}
+-
+-	if obja.Compare(httpValue) != 0 {
+-		return nil, errors.Errorf("%s: first argument is not the same as input http", funcArtifactAttestation)
+-	}
+-
+-	path, ok := a2.Value.(ast.String)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected string path, got %T", funcArtifactAttestation, a2.Value)
+-	}
+-
+-	if inp.HTTP.Checksum == "" {
+-		s.addUnknown(funcArtifactAttestation)
+-		return nil, nil
+-	}
+-
+-	dgst, err := digest.Parse(inp.HTTP.Checksum)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: invalid checksum", funcArtifactAttestation)
+-	}
+-
+-	bundleBytes, err := p.readFile(string(path), 8*1024*1024)
+-	if err != nil {
+-		return nil, err
+-	}
+-
+-	if p.opt.VerifierProvider == nil {
+-		return nil, errors.Errorf("%s: policy verifier is not configured", funcArtifactAttestation)
+-	}
+-	v, err := p.opt.VerifierProvider()
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: getting policy verifier", funcArtifactAttestation)
+-	}
+-
+-	siRaw, err := v.VerifyArtifact(bctx.Context, dgst, bundleBytes)
+-	if err != nil {
+-		return nil, nil
+-	}
+-
+-	si := toAttestationSignature(siRaw)
+-	astVal, err := ast.InterfaceToValue(si)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: failed converting verification result", funcArtifactAttestation)
+-	}
+-
+-	return ast.NewTerm(astVal), nil
+-}
+-
+-func (p *Policy) builtinPinImageImpl(_ rego.BuiltinContext, a1, a2 *ast.Term, s *state) (*ast.Term, error) {
+-	inp := s.Input
+-	if inp.Image == nil {
+-		return ast.BooleanTerm(false), nil
+-	}
+-
+-	obja, ok := a1.Value.(ast.Object)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected object, got %T", funcPinImage, a1.Value)
+-	}
+-
+-	imageValue, err := ast.InterfaceToValue(inp.Image)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: failed converting object to interface", funcPinImage)
+-	}
+-
+-	if obja.Compare(imageValue) != 0 {
+-		return nil, errors.Errorf("%s: first argument is not the same as input image", funcPinImage)
+-	}
+-
+-	dgstStr, ok := a2.Value.(ast.String)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected string path, got %T", funcPinImage, a2.Value)
+-	}
+-
+-	dgst, err := digest.Parse(string(dgstStr))
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: invalid digest", funcPinImage)
+-	}
+-
+-	if inp.Image.Checksum == string(dgst) {
+-		return ast.BooleanTerm(true), nil
+-	}
+-
+-	if s.ImagePins == nil {
+-		s.ImagePins = make(map[digest.Digest]struct{})
+-	}
+-	s.ImagePins[dgst] = struct{}{}
+-
+-	return ast.BooleanTerm(true), nil
+-}
+-
+-func (p *Policy) builtinVerifyGitSignatureImpl(_ rego.BuiltinContext, a1, a2 *ast.Term, s *state) (*ast.Term, error) {
+-	inp := s.Input
+-	if inp.Git == nil {
+-		return ast.BooleanTerm(false), nil
+-	}
+-
+-	if inp.Git.Commit == nil {
+-		s.addUnknown(funcVerifyGitSignature)
+-		return ast.BooleanTerm(false), nil
+-	}
+-
+-	obja, ok := a1.Value.(ast.Object)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected object, got %T", funcVerifyGitSignature, a1.Value)
+-	}
+-
+-	commitValue, err := ast.InterfaceToValue(inp.Git.Commit)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: failed converting object to interface", funcVerifyGitSignature)
+-	}
+-	isCommit := obja.Compare(commitValue) == 0
+-
+-	var isTag bool
+-	if !isCommit && inp.Git.Tag != nil {
+-		tagValue, err := ast.InterfaceToValue(inp.Git.Tag)
+-		if err != nil {
+-			return nil, errors.Wrapf(err, "%s: failed converting object to interface", funcVerifyGitSignature)
+-		}
+-		isTag = obja.Compare(tagValue) == 0
+-	}
+-
+-	if !isCommit && !isTag {
+-		return nil, errors.Errorf("%s: object is neither commit nor tag", funcVerifyGitSignature)
+-	}
+-
+-	path, ok := a2.Value.(ast.String)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected string path, got %T", funcVerifyGitSignature, a2.Value)
+-	}
+-
+-	pubkey, err := p.readFile(string(path), 128*1024)
+-	if err != nil {
+-		return nil, err
+-	}
+-
+-	obj := inp.Git.Commit.obj
+-	if isTag {
+-		obj = inp.Git.Tag.obj
+-	}
+-
+-	if err := gitsign.VerifySignature(obj, pubkey, nil); err != nil {
+-		return nil, errors.Wrapf(err, "%s: verification failes", funcVerifyGitSignature)
+-	}
+-
+-	return ast.BooleanTerm(true), nil
+-}
+-
+-func (p *Policy) builtinVerifyHTTPPGPSignatureImpl(_ rego.BuiltinContext, a1, a2, a3 *ast.Term, s *state) (*ast.Term, error) {
+-	inp := s.Input
+-	if inp.HTTP == nil {
+-		return ast.BooleanTerm(false), nil
+-	}
+-
+-	obja, ok := a1.Value.(ast.Object)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected object, got %T", funcVerifyHTTPPGPSignature, a1.Value)
+-	}
+-
+-	httpValue, err := ast.InterfaceToValue(inp.HTTP)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: failed converting object to interface", funcVerifyHTTPPGPSignature)
+-	}
+-
+-	if obja.Compare(httpValue) != 0 {
+-		return nil, errors.Errorf("%s: first argument is not the same as input http", funcVerifyHTTPPGPSignature)
+-	}
+-
+-	sigPath, ok := a2.Value.(ast.String)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected string signature path, got %T", funcVerifyHTTPPGPSignature, a2.Value)
+-	}
+-	pubKeyPath, ok := a3.Value.(ast.String)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected string pubkey path, got %T", funcVerifyHTTPPGPSignature, a3.Value)
+-	}
+-
+-	signatureData, err := p.readFile(string(sigPath), 512*1024)
+-	if err != nil {
+-		return nil, err
+-	}
+-	pubKeyData, err := p.readFile(string(pubKeyPath), 512*1024)
+-	if err != nil {
+-		return nil, err
+-	}
+-
+-	sig, _, err := pgpsign.ParseArmoredDetachedSignature(signatureData)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: failed to parse detached signature", funcVerifyHTTPPGPSignature)
+-	}
+-	keyring, err := pgpsign.ReadAllArmoredKeyRings(pubKeyData)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: failed to read armored keyring", funcVerifyHTTPPGPSignature)
+-	}
+-
+-	algo, err := toPBChecksumAlgo(sig.Hash)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: unsupported signature hash", funcVerifyHTTPPGPSignature)
+-	}
+-	suffix := slices.Clone(sig.HashSuffix)
+-	checksumReq := &gwpb.ChecksumRequest{Algo: algo, Suffix: suffix}
+-
+-	resp := inp.HTTP.checksumResponseForSignature
+-	if resp == nil || resp.Digest == "" {
+-		s.checksumNeededForSignature = checksumReq
+-		s.addUnknown(funcVerifyHTTPPGPSignature)
+-		return ast.BooleanTerm(false), nil
+-	}
+-	if !bytes.Equal(resp.Suffix, suffix) {
+-		s.checksumNeededForSignature = checksumReq
+-		s.addUnknown(funcVerifyHTTPPGPSignature)
+-		return ast.BooleanTerm(false), nil
+-	}
+-	dgst, err := digest.Parse(resp.Digest)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: invalid checksum digest", funcVerifyHTTPPGPSignature)
+-	}
+-	if !checksumAlgoMatches(algo, dgst.Algorithm()) {
+-		s.checksumNeededForSignature = checksumReq
+-		s.addUnknown(funcVerifyHTTPPGPSignature)
+-		return ast.BooleanTerm(false), nil
+-	}
+-
+-	if err := pgpsign.VerifySignatureWithDigest(sig, keyring, dgst); err != nil {
+-		return ast.BooleanTerm(false), nil
+-	}
+-	return ast.BooleanTerm(true), nil
+-}
+-
+-func toPBChecksumAlgo(hash crypto.Hash) (gwpb.ChecksumRequest_ChecksumAlgo, error) {
+-	switch hash {
+-	case crypto.SHA256:
+-		return gwpb.ChecksumRequest_CHECKSUM_ALGO_SHA256, nil
+-	case crypto.SHA384:
+-		return gwpb.ChecksumRequest_CHECKSUM_ALGO_SHA384, nil
+-	case crypto.SHA512:
+-		return gwpb.ChecksumRequest_CHECKSUM_ALGO_SHA512, nil
+-	default:
+-		return gwpb.ChecksumRequest_CHECKSUM_ALGO_SHA256, errors.Errorf("unsupported signature hash algorithm %v", hash)
+-	}
+-}
+-
+-func checksumAlgoMatches(algo gwpb.ChecksumRequest_ChecksumAlgo, digestAlgo digest.Algorithm) bool {
+-	switch algo {
+-	case gwpb.ChecksumRequest_CHECKSUM_ALGO_SHA256:
+-		return digestAlgo == digest.SHA256
+-	case gwpb.ChecksumRequest_CHECKSUM_ALGO_SHA384:
+-		return digestAlgo == digest.SHA384
+-	case gwpb.ChecksumRequest_CHECKSUM_ALGO_SHA512:
+-		return digestAlgo == digest.SHA512
+-	default:
+-		return false
+-	}
+-}
+-
+-func (p *Policy) readFile(path string, limit int64) ([]byte, error) {
+-	if p.opt.FS == nil {
+-		return nil, errors.Errorf("no policy FS defined for reading context files")
+-	}
+-	root, closeFS, err := p.opt.FS()
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "failed to get policy FS for reading context files")
+-	}
+-	if closeFS != nil {
+-		defer closeFS()
+-	}
+-
+-	f, err := root.Open(path)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "failed opening file %q", path)
+-	}
+-	defer f.Close()
+-
+-	rdr := io.LimitReader(f, limit)
+-	data, err := io.ReadAll(rdr)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "failed reading %q", path)
+-	}
+-	return data, nil
+-}
+-
+-func (p *Policy) builtinLoadJSONImpl(bctx rego.BuiltinContext, a *ast.Term) (*ast.Term, error) {
+-	path, ok := a.Value.(ast.String)
+-	if !ok {
+-		return nil, errors.Errorf("%s: expected string path, got %T", funcLoadJSON, a.Value)
+-	}
+-
+-	data, err := p.readFile(string(path), 4*1024*1024)
+-	if err != nil {
+-		return nil, err
+-	}
+-
+-	var v any
+-	if err := json.Unmarshal(data, &v); err != nil {
+-		return nil, errors.Wrapf(err, "%s: invalid JSON in %q", funcLoadJSON, path)
+-	}
+-
+-	astVal, err := ast.InterfaceToValue(v)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "%s: failed converting JSON from %q", funcLoadJSON, path)
+-	}
+-
+-	return ast.NewTerm(astVal), nil
+-}
+-
+-func AddPinToImage(src *pb.SourceOp, dgst digest.Digest) (*pb.SourceOp, error) {
+-	id, ok := strings.CutPrefix(src.Identifier, "docker-image://")
+-	if !ok {
+-		return nil, errors.Errorf("cannot pin non-image source: %q", src.Identifier)
+-	}
+-
+-	ref, err := reference.ParseNormalizedNamed(id)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "failed parsing image reference %q", id)
+-	}
+-
+-	newRef, err := reference.WithDigest(ref, dgst)
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "failed adding digest to image reference %q", id)
+-	}
+-	attrs := maps.Clone(src.Attrs)
+-	if attrs == nil {
+-		attrs = make(map[string]string)
+-	}
+-	attrs["image.checksum"] = dgst.String()
+-
+-	return &pb.SourceOp{
+-		Identifier: "docker-image://" + newRef.String(),
+-		Attrs:      attrs,
+-	}, nil
+-}
+diff --git a/policy/tester.go b/policy/tester.go
+deleted file mode 100644
+index 9c2937e..0000000
+--- a/policy/tester.go
++++ /dev/null
+@@ -1,841 +0,0 @@
+-package policy
+-
+-import (
+-	"context"
+-	"encoding/json"
+-	"fmt"
+-	"io/fs"
+-	"maps"
+-	"path/filepath"
+-	"sort"
+-	"strings"
+-
+-	"github.com/containerd/platforms"
+-	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
+-	"github.com/moby/buildkit/solver/pb"
+-	"github.com/moby/buildkit/sourcepolicy/policysession"
+-	"github.com/open-policy-agent/opa/v1/ast"
+-	"github.com/open-policy-agent/opa/v1/rego"
+-	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
+-	"github.com/pkg/errors"
+-)
+-
+-type TestOptions struct {
+-	Run      string
+-	Filename string
+-	Root     fs.StatFS
+-	Provider *TestOptionsProvider
+-}
+-
+-type TestSummary struct {
+-	Results []TestResult
+-	Failed  int
+-}
+-
+-type TestResult struct {
+-	Name           string
+-	Package        string
+-	Passed         bool
+-	Allow          *bool
+-	DenyMessages   []string
+-	Input          *Input
+-	Decision       *Decision
+-	MissingInput   []string
+-	MetadataNeeded []string
+-}
+-
+-type testDef struct {
+-	Name    string
+-	PkgPath string
+-}
+-
+-type TestOptionsProvider struct {
+-	Resolve          func(context.Context, *pb.SourceOp, *gwpb.ResolveSourceMetaRequest) (*gwpb.ResolveSourceMetaResponse, error)
+-	Platform         func(context.Context) (*ocispecs.Platform, error)
+-	VerifierProvider PolicyVerifierProvider
+-}
+-
+-func RunPolicyTests(ctx context.Context, path string, opts TestOptions) (TestSummary, error) {
+-	var summary TestSummary
+-	if opts.Root == nil {
+-		return summary, errors.New("policy root filesystem is required")
+-	}
+-	policyModules, policyFiles, err := loadPolicyModules(opts.Root, opts.Filename)
+-	if err != nil {
+-		return summary, err
+-	}
+-
+-	testModules, _, err := LoadTestModules(opts.Root, path)
+-	if err != nil {
+-		return summary, err
+-	}
+-
+-	modules := make(map[string]*ast.Module, len(policyModules)+len(testModules))
+-	maps.Copy(modules, policyModules)
+-	maps.Copy(modules, testModules)
+-
+-	fsProvider := func() (fs.StatFS, func() error, error) {
+-		return opts.Root, nil, nil
+-	}
+-
+-	p := NewPolicy(Opt{
+-		FS: fsProvider,
+-	})
+-
+-	comp, closeLoader, err := compilePolicyModules(modules, p, fsProvider)
+-	if err != nil {
+-		if closeLoader != nil {
+-			_ = closeLoader()
+-		}
+-		return summary, err
+-	}
+-	if closeLoader != nil {
+-		defer closeLoader()
+-	}
+-
+-	tests := findPolicyTests(testModules)
+-	if opts.Run != "" {
+-		tests = filterPolicyTests(tests, opts.Run)
+-	}
+-	if len(tests) == 0 {
+-		return summary, errors.New("no tests found")
+-	}
+-
+-	for _, t := range tests {
+-		result, err := runPolicyTest(ctx, policyModules, testModules, policyFiles, comp, p, t, opts, fsProvider)
+-		if err != nil {
+-			return summary, err
+-		}
+-		if !result.Passed {
+-			summary.Failed++
+-		}
+-		summary.Results = append(summary.Results, result)
+-	}
+-	return summary, nil
+-}
+-
+-func LoadTestModules(root fs.StatFS, path string) (map[string]*ast.Module, []File, error) {
+-	path = filepath.ToSlash(path)
+-	path = strings.TrimSuffix(path, "/")
+-	if path == "" {
+-		path = "."
+-	}
+-	info, err := root.Stat(path)
+-	if err != nil {
+-		return nil, nil, errors.Wrapf(err, "stat %s", path)
+-	}
+-
+-	var files []string
+-	if info.IsDir() {
+-		entries, err := fs.ReadDir(root, path)
+-		if err != nil {
+-			return nil, nil, errors.Wrapf(err, "read dir %s", path)
+-		}
+-		for _, entry := range entries {
+-			if entry.IsDir() {
+-				continue
+-			}
+-			name := entry.Name()
+-			if !strings.HasSuffix(name, "_test.rego") {
+-				continue
+-			}
+-			files = append(files, filepath.ToSlash(filepath.Join(path, name)))
+-		}
+-	} else {
+-		if !strings.HasSuffix(path, "_test.rego") {
+-			return nil, nil, errors.Errorf("test file must have _test.rego suffix: %s", path)
+-		}
+-		files = append(files, filepath.ToSlash(path))
+-	}
+-
+-	if len(files) == 0 {
+-		return nil, nil, errors.New("no policy tests found")
+-	}
+-
+-	sort.Strings(files)
+-	modules := make(map[string]*ast.Module, len(files))
+-	entries := make([]File, 0, len(files))
+-	for _, file := range files {
+-		dt, err := fs.ReadFile(root, file)
+-		if err != nil {
+-			return nil, nil, errors.Wrapf(err, "read policy test module %s", file)
+-		}
+-		mod, err := ast.ParseModuleWithOpts(file, string(dt), ast.ParserOptions{
+-			RegoVersion: ast.RegoV1,
+-		})
+-		if err != nil {
+-			return nil, nil, errors.Wrapf(err, "parse policy test module %s", file)
+-		}
+-		modules[file] = mod
+-		entries = append(entries, File{
+-			Filename: file,
+-			Data:     dt,
+-		})
+-	}
+-
+-	return modules, entries, nil
+-}
+-
+-func loadPolicyModules(root fs.StatFS, filename string) (map[string]*ast.Module, []File, error) {
+-	if filename == "" {
+-		return nil, nil, errors.New("policy filename is required")
+-	}
+-	policyFile := filename + ".rego"
+-	dt, err := fs.ReadFile(root, policyFile)
+-	if err != nil {
+-		return nil, nil, errors.Wrapf(err, "read policy module %s", policyFile)
+-	}
+-	mod, err := ast.ParseModuleWithOpts(policyFile, string(dt), ast.ParserOptions{
+-		RegoVersion: ast.RegoV1,
+-	})
+-	if err != nil {
+-		return nil, nil, errors.Wrapf(err, "parse policy module %s", policyFile)
+-	}
+-	modules := map[string]*ast.Module{
+-		filepath.ToSlash(policyFile): mod,
+-	}
+-	builtinMod, err := builtinPolicyModuleAST()
+-	if err != nil {
+-		return nil, nil, errors.Wrapf(err, "parse builtin policy module %s", builtinPolicyModuleFilename)
+-	}
+-	if _, ok := modules[builtinPolicyModuleFilename]; !ok {
+-		modules[builtinPolicyModuleFilename] = builtinMod
+-	}
+-	files := []File{
+-		{
+-			Filename: filepath.ToSlash(policyFile),
+-			Data:     dt,
+-		},
+-	}
+-	return modules, files, nil
+-}
+-
+-func compilePolicyModules(modules map[string]*ast.Module, p *Policy, fsProvider func() (fs.StatFS, func() error, error)) (*ast.Compiler, func() error, error) {
+-	comp := ast.NewCompiler().WithCapabilities(p.capabilities()).WithKeepModules(true)
+-
+-	loader, closeLoader := newPolicyModuleLoader(fsProvider)
+-	comp = comp.WithModuleLoader(loader)
+-
+-	comp.Compile(modules)
+-	if comp.Failed() {
+-		return nil, closeLoader, errors.Errorf("compile: %v", comp.Errors)
+-	}
+-	return comp, closeLoader, nil
+-}
+-
+-func findPolicyTests(modules map[string]*ast.Module) []testDef {
+-	seen := map[string]testDef{}
+-	for _, mod := range modules {
+-		pkgPath := mod.Package.Path.String()
+-		for _, rule := range mod.Rules {
+-			if len(rule.Head.Args) > 0 {
+-				continue
+-			}
+-			if rule.Head.Value != nil {
+-				if _, ok := rule.Head.Value.Value.(ast.Boolean); !ok {
+-					continue
+-				}
+-			}
+-			name := string(rule.Head.Name)
+-			if strings.HasPrefix(name, "test_") {
+-				seen[name] = testDef{Name: name, PkgPath: pkgPath}
+-			}
+-		}
+-	}
+-
+-	out := make([]testDef, 0, len(seen))
+-	for _, t := range seen {
+-		out = append(out, t)
+-	}
+-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+-	return out
+-}
+-
+-func filterPolicyTests(tests []testDef, substr string) []testDef {
+-	out := make([]testDef, 0, len(tests))
+-	for _, t := range tests {
+-		if strings.Contains(t.Name, substr) {
+-			out = append(out, t)
+-		}
+-	}
+-	return out
+-}
+-
+-func runPolicyTest(ctx context.Context, policyModules map[string]*ast.Module, testModules map[string]*ast.Module, policyFiles []File, compiler *ast.Compiler, p *Policy, t testDef, opts TestOptions, fsProvider func() (fs.StatFS, func() error, error)) (TestResult, error) {
+-	result := TestResult{
+-		Name:    t.Name,
+-		Package: t.PkgPath,
+-	}
+-	policyPackageModules := modulesForPackage(policyModules, t.PkgPath)
+-	input, err := lookupTestInput(testModules, t)
+-	if err != nil {
+-		return result, err
+-	}
+-	effectiveInput := input
+-	if opts.Provider != nil {
+-		resolvedInput, ok, err := resolveTestInput(ctx, policyFiles, opts.Provider, policyPackageModules, input, fsProvider)
+-		if err != nil {
+-			return result, err
+-		}
+-		if ok {
+-			effectiveInput = resolvedInput
+-		}
+-	}
+-	result.Input = effectiveInput
+-
+-	testState := stateFromInput(effectiveInput)
+-	query := fmt.Sprintf("%s.%s", t.PkgPath, t.Name)
+-	ok, err := evalBool(ctx, compiler, p, testState, query, effectiveInput)
+-	if err != nil {
+-		return result, err
+-	}
+-	result.Passed = ok
+-
+-	decisionState := stateFromInput(effectiveInput)
+-	decision, allow, deny := evalDecision(ctx, compiler, p, decisionState, t.PkgPath, effectiveInput)
+-	result.Decision = decision
+-	result.Allow = allow
+-	result.DenyMessages = deny
+-
+-	missing := missingInputRefs(policyPackageModules, effectiveInput, runtimeUnknownInputRefs(testState), runtimeUnknownInputRefs(decisionState))
+-	result.MissingInput = uniqueSortedStrings(missing)
+-	result.MetadataNeeded = summarizeMetadataRequests(result.MissingInput)
+-
+-	return result, nil
+-}
+-
+-func lookupTestInput(testModules map[string]*ast.Module, t testDef) (*Input, error) {
+-	if len(testModules) == 0 {
+-		return nil, nil
+-	}
+-	var inputTerm *ast.Term
+-	for _, mod := range modulesForPackage(testModules, t.PkgPath) {
+-		for _, rule := range mod.Rules {
+-			if string(rule.Head.Name) != t.Name {
+-				continue
+-			}
+-			term, err := inputTermFromRule(rule, t)
+-			if err != nil {
+-				return nil, err
+-			}
+-			if term == nil {
+-				continue
+-			}
+-			if inputTerm != nil && !inputTerm.Equal(term) {
+-				return nil, errors.Errorf("multiple input overrides for %s", t.Name)
+-			}
+-			inputTerm = term
+-		}
+-	}
+-	if inputTerm == nil {
+-		return nil, nil
+-	}
+-	var inp Input
+-	if err := ast.As(inputTerm.Value, &inp); err != nil {
+-		return nil, errors.Wrapf(err, "failed to decode test input for %s", t.Name)
+-	}
+-	return &inp, nil
+-}
+-
+-func inputTermFromRule(rule *ast.Rule, t testDef) (*ast.Term, error) {
+-	var inputTerm *ast.Term
+-	for _, expr := range rule.Body {
+-		for _, w := range expr.With {
+-			if w == nil || w.Target == nil || w.Value == nil {
+-				continue
+-			}
+-			ref, ok := w.Target.Value.(ast.Ref)
+-			if !ok || !ref.Equal(ast.InputRootRef) {
+-				continue
+-			}
+-			if inputTerm != nil && !inputTerm.Equal(w.Value) {
+-				return nil, errors.Errorf("multiple input overrides for %s", t.Name)
+-			}
+-			inputTerm = w.Value
+-		}
+-	}
+-	return inputTerm, nil
+-}
+-
+-func evalDecision(ctx context.Context, compiler *ast.Compiler, p *Policy, st *state, pkgPath string, input *Input) (*Decision, *bool, []string) {
+-	query := fmt.Sprintf("%s.decision", pkgPath)
+-	val, err := evalValue(ctx, compiler, p, st, query, input)
+-	if err != nil {
+-		return nil, nil, nil
+-	}
+-	decision := decodeDecision(val)
+-	if decision == nil {
+-		return nil, nil, nil
+-	}
+-	deny := decision.DenyMessages
+-	if len(deny) == 0 {
+-		deny = nil
+-	}
+-	return decision, decision.Allow, deny
+-}
+-
+-func stateFromInput(input *Input) *state {
+-	st := &state{}
+-	if input == nil {
+-		return st
+-	}
+-	st.Input = *input
+-	return st
+-}
+-
+-func resolveTestInput(ctx context.Context, files []File, resolver *TestOptionsProvider, policyModules []*ast.Module, input *Input, fsProvider func() (fs.StatFS, func() error, error)) (*Input, bool, error) {
+-	if resolver == nil {
+-		return nil, false, nil
+-	}
+-	source, err := sourceFromInput(input)
+-	if err != nil || source == nil {
+-		return nil, false, err
+-	}
+-
+-	platform, err := inputPlatform(input)
+-	if err != nil {
+-		return nil, false, err
+-	}
+-	if platform == nil && strings.HasPrefix(source.Identifier, "docker-image://") {
+-		if resolver.Platform == nil {
+-			return nil, false, errors.New("resolver platform not configured")
+-		}
+-		platform, err = resolver.Platform(ctx)
+-		if err != nil {
+-			return nil, false, err
+-		}
+-	}
+-
+-	var env Env
+-	if input != nil && hasEnv(input.Env) {
+-		env = input.Env
+-	}
+-
+-	policyEval := NewPolicy(Opt{
+-		Files:            files,
+-		Env:              env,
+-		FS:               fsProvider,
+-		VerifierProvider: resolver.VerifierProvider,
+-	})
+-
+-	srcReq := &gwpb.ResolveSourceMetaResponse{
+-		Source: source,
+-	}
+-
+-	var platformPB *pb.Platform
+-	if platform != nil {
+-		platformPB = &pb.Platform{
+-			Architecture: platform.Architecture,
+-			OS:           platform.OS,
+-			Variant:      platform.Variant,
+-		}
+-	}
+-
+-	for range 5 {
+-		_, next, err := policyEval.CheckPolicy(ctx, &policysession.CheckPolicyRequest{
+-			Platform: platformPB,
+-			Source:   srcReq,
+-		})
+-		if err != nil {
+-			return nil, false, err
+-		}
+-		if next == nil {
+-			inp, _, err := sourceToInput(ctx, resolver.VerifierProvider, srcReq, platform, nil)
+-			if err != nil {
+-				return nil, false, err
+-			}
+-			if hasEnv(env) {
+-				inp.Env = env
+-			}
+-			if resolver.Resolve != nil && len(policyModules) > 0 {
+-				missing := missingInputRefs(policyModules, &inp)
+-				resolveMissing := filterResolvableMissing(missing)
+-				if len(resolveMissing) > 0 {
+-					req := &gwpb.ResolveSourceMetaRequest{}
+-					if err := AddUnknowns(req, resolveMissing); err == nil && (req.Image != nil || req.Git != nil) {
+-						resp, err := resolver.Resolve(ctx, source, req)
+-						if err != nil {
+-							return nil, false, err
+-						}
+-						srcReq = resp
+-						continue
+-					}
+-				}
+-			}
+-			return mergeInputOverrides(inp, input), true, nil
+-		}
+-		if resolver.Resolve == nil {
+-			return nil, false, nil
+-		}
+-		resp, err := resolver.Resolve(ctx, source, next)
+-		if err != nil {
+-			return nil, false, err
+-		}
+-		srcReq = resp
+-	}
+-	return nil, false, errors.New("maximum attempts reached for resolving policy metadata")
+-}
+-
+-func sourceFromInput(input *Input) (*pb.SourceOp, error) {
+-	if input != nil && input.Image != nil {
+-		ref := ""
+-		switch {
+-		case input.Image.Ref != "":
+-			ref = input.Image.Ref
+-		case input.Image.FullRepo != "":
+-			ref = input.Image.FullRepo
+-		case input.Image.Repo != "":
+-			ref = input.Image.Repo
+-		}
+-		if ref != "" && input.Image.Tag != "" && !strings.Contains(ref, ":") {
+-			ref = ref + ":" + input.Image.Tag
+-		}
+-		if ref != "" {
+-			return &pb.SourceOp{Identifier: "docker-image://" + ref}, nil
+-		}
+-	}
+-	return nil, nil
+-}
+-
+-func mergeInputOverrides(resolved Input, input *Input) *Input {
+-	if input == nil {
+-		return &resolved
+-	}
+-	if hasEnv(input.Env) {
+-		resolved.Env = input.Env
+-	}
+-	return &resolved
+-}
+-
+-func hasEnv(env Env) bool {
+-	if env.Filename != "" || env.Target != "" {
+-		return true
+-	}
+-	if len(env.Args) > 0 || len(env.Labels) > 0 {
+-		return true
+-	}
+-	return false
+-}
+-
+-func filterResolvableMissing(missing []string) []string {
+-	out := make([]string, 0, len(missing))
+-	for _, m := range missing {
+-		if strings.HasPrefix(m, "image.") || strings.HasPrefix(m, "git.") {
+-			out = append(out, m)
+-		}
+-	}
+-	return out
+-}
+-
+-func evalBool(ctx context.Context, compiler *ast.Compiler, p *Policy, st *state, query string, input *Input) (bool, error) {
+-	r := newPolicyRego(compiler, p, st, query, input)
+-	rs, err := r.Eval(ctx)
+-	if err != nil {
+-		return false, err
+-	}
+-	if len(rs) == 0 || len(rs[0].Expressions) == 0 {
+-		return false, nil
+-	}
+-	val, ok := rs[0].Expressions[0].Value.(bool)
+-	if !ok {
+-		return false, nil
+-	}
+-	return val, nil
+-}
+-
+-func evalValue(ctx context.Context, compiler *ast.Compiler, p *Policy, st *state, query string, input *Input) (any, error) {
+-	r := newPolicyRego(compiler, p, st, query, input)
+-	rs, err := r.Eval(ctx)
+-	if err != nil {
+-		return nil, err
+-	}
+-	if len(rs) == 0 || len(rs[0].Expressions) == 0 {
+-		return nil, errors.New("empty result")
+-	}
+-	return rs[0].Expressions[0].Value, nil
+-}
+-
+-func newPolicyRego(compiler *ast.Compiler, p *Policy, st *state, query string, input *Input) *rego.Rego {
+-	opts := []func(*rego.Rego){
+-		rego.SetRegoVersion(ast.RegoV1),
+-		rego.Query(query),
+-		rego.SkipPartialNamespace(true),
+-		rego.Compiler(compiler),
+-	}
+-	if input != nil {
+-		opts = append(opts, rego.Input(input))
+-	}
+-	for _, f := range p.funcs {
+-		opts = append(opts, f.impl(st))
+-	}
+-	return rego.New(opts...)
+-}
+-
+-func modulesForPackage(modules map[string]*ast.Module, pkgPath string) []*ast.Module {
+-	out := make([]*ast.Module, 0, len(modules))
+-	for _, mod := range modules {
+-		if mod.Package.Path.String() == pkgPath {
+-			out = append(out, mod)
+-		}
+-	}
+-	return out
+-}
+-
+-func missingInputRefs(mods []*ast.Module, input *Input, extraRefs ...[]string) []string {
+-	if len(mods) == 0 {
+-		return nil
+-	}
+-	inputMap := normalizeInput(input)
+-	refs := collectUnknowns(mods, nil)
+-	for _, er := range extraRefs {
+-		refs = append(refs, er...)
+-	}
+-	seen := map[string]struct{}{}
+-	missing := make([]string, 0, len(refs))
+-	for _, key := range refs {
+-		if key == "" {
+-			continue
+-		}
+-		if _, ok := seen[key]; ok {
+-			continue
+-		}
+-		seen[key] = struct{}{}
+-		if !inputHasPath(inputMap, strings.Split(key, ".")) {
+-			missing = append(missing, key)
+-		}
+-	}
+-	return missing
+-}
+-
+-type inputMap map[string]json.RawMessage
+-
+-func inputHasPath(input inputMap, path []string) bool {
+-	if input == nil {
+-		return false
+-	}
+-	cur := input
+-	for i, p := range path {
+-		next, ok := cur[p]
+-		if !ok {
+-			return false
+-		}
+-		if i == len(path)-1 {
+-			return true
+-		}
+-		var decoded inputMap
+-		if err := json.Unmarshal(next, &decoded); err != nil {
+-			return false
+-		}
+-		cur = decoded
+-	}
+-	return true
+-}
+-
+-func normalizeInput(input *Input) inputMap {
+-	if input == nil {
+-		return nil
+-	}
+-	out, err := decodeJSONValue[inputMap](input)
+-	if err != nil {
+-		return nil
+-	}
+-	return out
+-}
+-
+-func decodeDecision(decision any) *Decision {
+-	obj, err := decodeJSONValue[map[string]any](decision)
+-	if err != nil {
+-		return nil
+-	}
+-	var allow *bool
+-	if v, ok := obj["allow"]; ok {
+-		if b, ok := v.(bool); ok {
+-			allow = &b
+-		}
+-	}
+-	denyMsgs := []string{}
+-	if v, ok := obj["deny_msg"]; ok {
+-		switch val := v.(type) {
+-		case string:
+-			denyMsgs = append(denyMsgs, val)
+-		case []any:
+-			for _, entry := range val {
+-				if s, ok := entry.(string); ok {
+-					denyMsgs = append(denyMsgs, s)
+-				}
+-			}
+-		}
+-	}
+-	if len(denyMsgs) == 0 {
+-		denyMsgs = nil
+-	}
+-	caps := Caps{}
+-	if v, ok := obj["caps"]; ok {
+-		if m, ok := v.(map[string]any); ok {
+-			for k, entry := range m {
+-				if b, ok := entry.(bool); ok {
+-					caps[k] = b
+-				}
+-			}
+-		}
+-	}
+-	if len(caps) == 0 {
+-		caps = nil
+-	}
+-	return &Decision{
+-		Allow:        allow,
+-		DenyMessages: denyMsgs,
+-		Caps:         caps,
+-	}
+-}
+-
+-func decodeJSONValue[T any](v any) (T, error) {
+-	var out T
+-	b, err := json.Marshal(v)
+-	if err != nil {
+-		return out, err
+-	}
+-	if err := json.Unmarshal(b, &out); err != nil {
+-		return out, err
+-	}
+-	return out, nil
+-}
+-
+-func summarizeMetadataRequests(missing []string) []string {
+-	if len(missing) == 0 {
+-		return nil
+-	}
+-	req := &gwpb.ResolveSourceMetaRequest{}
+-	if err := AddUnknowns(req, missing); err != nil {
+-		return nil
+-	}
+-	var out []string
+-	if req.Image != nil {
+-		out = append(out, "image")
+-	}
+-	if req.Git != nil {
+-		out = append(out, "git")
+-	}
+-	sort.Strings(out)
+-	return out
+-}
+-
+-func inputPlatform(input *Input) (*ocispecs.Platform, error) {
+-	if input == nil || input.Image == nil {
+-		return nil, nil
+-	}
+-	if input.Image.Platform != "" {
+-		p, err := platforms.Parse(input.Image.Platform)
+-		if err != nil {
+-			return nil, errors.Wrapf(err, "invalid platform %s", input.Image.Platform)
+-		}
+-		p = platforms.Normalize(p)
+-		return &ocispecs.Platform{
+-			OS:           p.OS,
+-			Architecture: p.Architecture,
+-			Variant:      p.Variant,
+-		}, nil
+-	}
+-	if input.Image.OS != "" || input.Image.Architecture != "" || input.Image.Variant != "" {
+-		return &ocispecs.Platform{
+-			OS:           input.Image.OS,
+-			Architecture: input.Image.Architecture,
+-			Variant:      input.Image.Variant,
+-		}, nil
+-	}
+-	return nil, nil
+-}
+-
+-func uniqueSortedStrings(in []string) []string {
+-	if len(in) == 0 {
+-		return nil
+-	}
+-	seen := map[string]struct{}{}
+-	for _, s := range in {
+-		seen[s] = struct{}{}
+-	}
+-	out := make([]string, 0, len(seen))
+-	for s := range seen {
+-		out = append(out, s)
+-	}
+-	sort.Strings(out)
+-	return out
+-}
+-
+-func newPolicyModuleLoader(fsProvider func() (fs.StatFS, func() error, error)) (func(map[string]*ast.Module) (map[string]*ast.Module, error), func() error) {
+-	var (
+-		root    fs.StatFS
+-		closeFS func() error
+-	)
+-	loader := func(resolved map[string]*ast.Module) (map[string]*ast.Module, error) {
+-		out := make(map[string]*ast.Module)
+-		for k, v := range resolved {
+-			for _, imp := range v.Imports {
+-				pv := imp.Path.Value.String()
+-				pkgPath, ok := strings.CutPrefix(pv, "data.")
+-				if !ok {
+-					continue
+-				}
+-				if resolvedHasPackage(resolved, pkgPath) {
+-					continue
+-				}
+-				fn := strings.ReplaceAll(pkgPath, ".", "/") + ".rego"
+-				if _, ok := resolved[fn]; ok {
+-					continue
+-				}
+-				if root == nil {
+-					if fsProvider == nil {
+-						return nil, errors.Errorf("no policy FS defined for import %s", pv)
+-					}
+-					f, cf, err := fsProvider()
+-					if err != nil {
+-						return nil, errors.Wrapf(err, "failed to get policy FS for import %s", pv)
+-					}
+-					root = f
+-					closeFS = cf
+-				}
+-				loadName := fn
+-				if _, err := root.Stat(loadName); err != nil {
+-					return nil, errors.Wrapf(err, "import %s not found for module %s", pv, k)
+-				}
+-				dt, err := fs.ReadFile(root, loadName)
+-				if err != nil {
+-					return nil, errors.Wrapf(err, "failed to read imported policy file %s for module %s", loadName, k)
+-				}
+-				mod, err := ast.ParseModuleWithOpts(loadName, string(dt), ast.ParserOptions{
+-					RegoVersion: ast.RegoV1,
+-				})
+-				if err != nil {
+-					return nil, errors.Wrapf(err, "failed to parse imported policy file %s for module %s", loadName, k)
+-				}
+-				// rewrite package to be less strict
+-				pkgParts := strings.Split(pkgPath, ".")
+-				ref := ast.Ref{mod.Package.Path[0]}
+-				for _, p := range pkgParts {
+-					ref = append(ref, ast.StringTerm(p))
+-				}
+-				mod.Package = &ast.Package{Path: ref}
+-				out[fn] = mod
+-			}
+-		}
+-		return out, nil
+-	}
+-	return loader, func() error {
+-		if closeFS != nil {
+-			return closeFS()
+-		}
+-		return nil
+-	}
+-}
+-
+-func resolvedHasPackage(resolved map[string]*ast.Module, pkgPath string) bool {
+-	for _, mod := range resolved {
+-		if mod.Package != nil && mod.Package.Path.String() == pkgPath {
+-			return true
+-		}
+-		if mod.Package != nil && strings.TrimPrefix(mod.Package.Path.String(), "data.") == pkgPath {
+-			return true
+-		}
+-	}
+-	return false
+-}
+diff --git a/policy/validate.go b/policy/validate.go
+deleted file mode 100644
+index e09eee1..0000000
+--- a/policy/validate.go
++++ /dev/null
+@@ -1,1121 +0,0 @@
+-package policy
+-
+-import (
+-	"context"
+-	"encoding/json"
+-	"fmt"
+-	"io/fs"
+-	"maps"
+-	"net"
+-	"net/netip"
+-	"net/url"
+-	"path"
+-	"slices"
+-	"strconv"
+-	"strings"
+-	"sync"
+-	"time"
+-
+-	"github.com/containerd/platforms"
+-	"github.com/distribution/reference"
+-	"github.com/docker/buildx/util/sourcemeta"
+-	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
+-	"github.com/moby/buildkit/solver/pb"
+-	moby_buildkit_v1_sourcepolicy "github.com/moby/buildkit/sourcepolicy/pb"
+-	"github.com/moby/buildkit/sourcepolicy/policysession"
+-	"github.com/moby/buildkit/util/gitutil"
+-	"github.com/moby/buildkit/util/gitutil/gitobject"
+-	"github.com/open-policy-agent/opa/v1/ast"
+-	"github.com/open-policy-agent/opa/v1/rego"
+-	"github.com/open-policy-agent/opa/v1/topdown/print"
+-	"github.com/opencontainers/go-digest"
+-	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
+-	"github.com/pkg/errors"
+-	"github.com/sirupsen/logrus"
+-	"golang.org/x/net/idna"
+-)
+-
+-type Policy struct {
+-	opt   Opt
+-	funcs []fun
+-
+-	denyMu          sync.Mutex
+-	denyIdentifiers map[string]struct{}
+-}
+-
+-const maxResolveIterations = 10
+-
+-type state struct {
+-	Input    Input
+-	Unknowns map[string]struct{}
+-
+-	ImagePins                  map[digest.Digest]struct{}
+-	checksumNeededForSignature *gwpb.ChecksumRequest
+-}
+-
+-func (s *state) addUnknown(key string) {
+-	if s.Unknowns == nil {
+-		s.Unknowns = make(map[string]struct{})
+-	}
+-	s.Unknowns[key] = struct{}{}
+-}
+-
+-type fun struct {
+-	decl *rego.Function
+-	impl func(*state) func(*rego.Rego)
+-}
+-
+-type Opt struct {
+-	Files            []File
+-	Env              Env
+-	Log              func(logrus.Level, string)
+-	FS               func() (fs.StatFS, func() error, error)
+-	VerifierProvider PolicyVerifierProvider
+-	DefaultPlatform  *ocispecs.Platform
+-	SourceResolver   *sourcemeta.Resolver
+-}
+-
+-var _ policysession.PolicyCallback = (&Policy{}).CheckPolicy
+-
+-type File struct {
+-	Filename string
+-	Data     []byte
+-}
+-
+-func NewPolicy(opt Opt) *Policy {
+-	p := &Policy{
+-		opt: opt,
+-	}
+-	p.initBuiltinFuncs()
+-	return p
+-}
+-
+-func (p *Policy) log(level logrus.Level, format string, v ...any) {
+-	if p == nil || p.opt.Log == nil {
+-		return
+-	}
+-	p.opt.Log(level, fmt.Sprintf(format, v...))
+-}
+-
+-func (p *Policy) recordDenyIdentifier(req *policysession.CheckPolicyRequest) {
+-	if p == nil || req == nil || req.Source == nil || req.Source.Source == nil {
+-		return
+-	}
+-
+-	p.denyMu.Lock()
+-	defer p.denyMu.Unlock()
+-
+-	if p.denyIdentifiers == nil {
+-		p.denyIdentifiers = make(map[string]struct{})
+-	}
+-	id := strings.TrimSpace(req.Source.Source.Identifier)
+-	if id == "" {
+-		return
+-	}
+-	p.denyIdentifiers[id] = struct{}{}
+-}
+-
+-func (p *Policy) IsPolicyError(err error) bool {
+-	if p == nil || err == nil {
+-		return false
+-	}
+-	errText := err.Error()
+-	// TODO: replace this string matching with a typed BuildKit error that is
+-	// always attached for policy DENY decisions.
+-	p.denyMu.Lock()
+-	defer p.denyMu.Unlock()
+-	for id := range p.denyIdentifiers {
+-		pattern := fmt.Sprintf("source %q not allowed by policy: action %s", id, moby_buildkit_v1_sourcepolicy.PolicyAction_DENY.String())
+-		if strings.Contains(errText, pattern) {
+-			return true
+-		}
+-	}
+-
+-	return false
+-}
+-
+-func (p *Policy) capabilities() *ast.Capabilities {
+-	return &ast.Capabilities{
+-		Builtins: builtins(p.funcs),
+-		Features: slices.Clone(ast.Features),
+-	}
+-}
+-
+-func (p *Policy) regoBaseOpts() ([]func(*rego.Rego), func(), error) {
+-	comp := ast.NewCompiler().WithCapabilities(p.capabilities()).WithKeepModules(true)
+-	if p.opt.Log != nil {
+-		comp = comp.WithEnablePrintStatements(true)
+-	}
+-
+-	var root fs.StatFS
+-	var closeFS func() error
+-	closeRoot := func() {
+-		if closeFS != nil {
+-			closeFS()
+-		}
+-	}
+-
+-	comp = comp.WithModuleLoader(func(resolved map[string]*ast.Module) (parsed map[string]*ast.Module, err error) {
+-		out := make(map[string]*ast.Module)
+-		for k, v := range resolved {
+-			for _, imp := range v.Imports {
+-				pv := imp.Path.Value.String()
+-				pkgPath, ok := strings.CutPrefix(pv, "data.")
+-				if !ok {
+-					continue
+-				}
+-				fn := strings.ReplaceAll(pkgPath, ".", "/") + ".rego"
+-				if _, ok := resolved[fn]; !ok {
+-					if root == nil {
+-						if p.opt.FS == nil {
+-							return nil, errors.Errorf("no policy FS defined for import %s", pv)
+-						}
+-						f, cf, err := p.opt.FS()
+-						if err != nil {
+-							return nil, errors.Wrapf(err, "failed to get policy FS for import %s", pv)
+-						}
+-						root = f
+-						closeFS = cf
+-					}
+-					if _, err := root.Stat(fn); err != nil {
+-						return nil, errors.Wrapf(err, "import %s not found for module %s", pv, k)
+-					}
+-					dt, err := fs.ReadFile(root, fn)
+-					if err != nil {
+-						return nil, errors.Wrapf(err, "failed to read imported policy file %s for module %s", fn, k)
+-					}
+-					mod, err := ast.ParseModule(fn, string(dt))
+-					if err != nil {
+-						return nil, errors.Wrapf(err, "failed to parse imported policy file %s for module %s", fn, k)
+-					}
+-					pkgParts := strings.Split(pkgPath, ".")
+-					ref := ast.Ref{mod.Package.Path[0]}
+-					for _, p := range pkgParts {
+-						ref = append(ref, ast.StringTerm(p))
+-					}
+-					mod.Package = &ast.Package{Path: ref}
+-					out[fn] = mod
+-				}
+-			}
+-		}
+-		return out, nil
+-	})
+-
+-	baseOpts := []func(*rego.Rego){
+-		rego.SetRegoVersion(ast.RegoV1),
+-		rego.Query("data.docker.decision"),
+-		rego.SkipPartialNamespace(true),
+-		rego.Compiler(comp),
+-		rego.Module(builtinPolicyModuleFilename, builtinPolicyModule),
+-	}
+-	if p.opt.Log != nil {
+-		baseOpts = append(baseOpts,
+-			rego.EnablePrintStatements(true),
+-			rego.PrintHook(p),
+-		)
+-	}
+-	for _, file := range p.opt.Files {
+-		baseOpts = append(baseOpts, rego.Module(file.Filename, string(file.Data)))
+-	}
+-
+-	return baseOpts, closeRoot, nil
+-}
+-
+-func (p *Policy) CheckPolicy(ctx context.Context, req *policysession.CheckPolicyRequest) (*policysession.DecisionResponse, *gwpb.ResolveSourceMetaRequest, error) {
+-	if req.Source == nil || req.Source.Source == nil {
+-		return nil, nil, errors.Errorf("no source info in request")
+-	}
+-
+-	var platform *ocispecs.Platform
+-	if req.Platform != nil {
+-		pl, err := platformFromReq(req)
+-		if err != nil {
+-			return nil, nil, err
+-		}
+-		platform = pl
+-	} else {
+-		platform = p.opt.DefaultPlatform
+-	}
+-
+-	inp, err := SourceToInput(ctx, p.opt.VerifierProvider, req.Source, platform, p.opt.Log)
+-	if err != nil {
+-		return nil, nil, errors.Wrap(err, "failed to build policy input")
+-	}
+-
+-	baseOpts, closeRoot, err := p.regoBaseOpts()
+-	if err != nil {
+-		return nil, nil, err
+-	}
+-	defer closeRoot()
+-
+-	p.log(logrus.InfoLevel, "checking policy for source %s", sourceName(req))
+-
+-	for range maxResolveIterations {
+-		runInput := inp
+-		applyEnvWithDepth(&runInput, p.opt.Env, 0)
+-
+-		runOpts := append([]func(*rego.Rego){}, baseOpts...)
+-		runOpts = append(runOpts, rego.Input(runInput))
+-
+-		st := &state{Input: runInput}
+-		for _, f := range p.funcs {
+-			runOpts = append(runOpts, f.impl(st))
+-		}
+-
+-		dt, err := json.MarshalIndent(runInput, "", "  ")
+-		if err != nil {
+-			return nil, nil, errors.Wrapf(err, "failed to marshal policy input")
+-		}
+-		p.log(logrus.DebugLevel, "policy input: %s", dt)
+-
+-		unknowns := inp.Unknowns()
+-		if len(unknowns) > 0 {
+-			p.log(logrus.DebugLevel, "unknowns for policy evaluation: %+v", summarizeUnknownsForLog(unknowns))
+-			runOpts = append(runOpts, rego.Unknowns(unknowns))
+-		}
+-		r := rego.New(runOpts...)
+-
+-		if len(unknowns) > 0 {
+-			pq, err := r.Partial(ctx)
+-			if err != nil {
+-				return nil, nil, err
+-			}
+-			unk := collectUnknowns(pq.Support, unknowns)
+-			unk = append(unk, runtimeUnknownInputRefs(st)...)
+-
+-			retry, next, err := p.resolveUnknowns(ctx, &inp, req, platform, unk, st)
+-			if err != nil {
+-				return nil, nil, err
+-			}
+-			if next != nil {
+-				return nil, next, nil
+-			}
+-			if retry {
+-				continue
+-			}
+-		}
+-
+-		st.ImagePins = nil
+-		rs, err := r.Eval(ctx)
+-		if err != nil {
+-			return nil, nil, err
+-		}
+-
+-		retry, next, err := p.resolveUnknowns(ctx, &inp, req, platform, runtimeUnknownInputRefs(st), st)
+-		if err != nil {
+-			return nil, nil, err
+-		}
+-		if next != nil {
+-			return nil, next, nil
+-		}
+-		if retry {
+-			continue
+-		}
+-
+-		decision, err := policyDecisionFromResult(rs)
+-		if err != nil {
+-			return nil, nil, err
+-		}
+-		resp := &policysession.DecisionResponse{
+-			Action: moby_buildkit_v1_sourcepolicy.PolicyAction_DENY,
+-		}
+-		p.log(logrus.DebugLevel, "policy response: %+v", decision)
+-
+-		if decision.Allow != nil && *decision.Allow {
+-			resp.Action = moby_buildkit_v1_sourcepolicy.PolicyAction_ALLOW
+-		}
+-
+-		for _, m := range decision.DenyMessages {
+-			resp.DenyMessages = append(resp.DenyMessages, &policysession.DenyMessage{
+-				Message: m,
+-			})
+-		}
+-
+-		if resp.Action == moby_buildkit_v1_sourcepolicy.PolicyAction_ALLOW {
+-			if len(st.ImagePins) > 1 {
+-				return nil, nil, errors.Errorf("multiple image pins set to %s: %v", sourceName(req), st.ImagePins)
+-			}
+-			if len(st.ImagePins) == 1 {
+-				newSrc, err := AddPinToImage(req.Source.Source, slices.Collect(maps.Keys(st.ImagePins))[0])
+-				if err != nil {
+-					return nil, nil, errors.Wrapf(err, "failed to add image pin to source")
+-				}
+-				p.log(logrus.InfoLevel, "policy decision for source %s: convert to %s", sourceName(req), newSrc.Identifier)
+-
+-				return &policysession.DecisionResponse{
+-					Action: moby_buildkit_v1_sourcepolicy.PolicyAction_CONVERT,
+-					Update: newSrc,
+-				}, nil, nil
+-			}
+-		}
+-
+-		p.log(logrus.InfoLevel, "policy decision for source %s: %s", sourceName(req), resp.Action)
+-		for _, dm := range resp.DenyMessages {
+-			p.log(logrus.InfoLevel, " - %s", dm.Message)
+-		}
+-		if resp.Action == moby_buildkit_v1_sourcepolicy.PolicyAction_DENY {
+-			p.recordDenyIdentifier(req)
+-		}
+-		return resp, nil, nil
+-	}
+-
+-	return nil, nil, errors.Errorf("maximum attempts reached for resolving policy metadata")
+-}
+-
+-func (p *Policy) CheckCaps(ctx context.Context) (Caps, error) {
+-	baseOpts, closeRoot, err := p.regoBaseOpts()
+-	if err != nil {
+-		return nil, err
+-	}
+-	defer closeRoot()
+-
+-	env := p.opt.Env
+-	env.CapsRequest = true
+-	runInput := Input{}
+-	applyEnvWithDepth(&runInput, env, 0)
+-
+-	runOpts := append([]func(*rego.Rego){}, baseOpts...)
+-	runOpts = append(runOpts, rego.Input(runInput))
+-
+-	st := &state{Input: runInput}
+-	for _, f := range p.funcs {
+-		runOpts = append(runOpts, f.impl(st))
+-	}
+-
+-	dt, err := json.MarshalIndent(runInput, "", "  ")
+-	if err != nil {
+-		return nil, errors.Wrapf(err, "failed to marshal policy input")
+-	}
+-	p.log(logrus.DebugLevel, "policy input: %s", dt)
+-
+-	rs, err := rego.New(runOpts...).Eval(ctx)
+-	if err != nil {
+-		return nil, err
+-	}
+-	if refs := runtimeUnknownInputRefs(st); len(refs) > 0 || st.checksumNeededForSignature != nil {
+-		return nil, errors.Errorf("policy caps request cannot resolve source metadata: %+v", summarizeUnknownsForLog(refs))
+-	}
+-
+-	decision, err := policyDecisionFromResult(rs)
+-	if err != nil {
+-		return nil, err
+-	}
+-	if len(decision.Caps) == 0 {
+-		return nil, nil
+-	}
+-	return decision.Caps, nil
+-}
+-
+-func policyDecisionFromResult(rs rego.ResultSet) (*Decision, error) {
+-	if len(rs) == 0 {
+-		return nil, errors.Errorf("policy returned zero result")
+-	}
+-	rsz := rs[0]
+-	if len(rsz.Expressions) == 0 {
+-		return nil, errors.Errorf("policy returned zero expressions")
+-	}
+-	v := rsz.Expressions[0].Value
+-	vt, ok := v.(map[string]any)
+-	if !ok {
+-		return nil, errors.Errorf("unexpected policy return type: %T %s", v, rsz.Expressions[0].Text)
+-	}
+-	return parsePolicyDecision(vt)
+-}
+-
+-func parsePolicyDecision(vt map[string]any) (*Decision, error) {
+-	decision := &Decision{}
+-
+-	if v, ok := vt["allow"]; ok {
+-		vv, ok := v.(bool)
+-		if !ok {
+-			return nil, errors.Errorf("invalid allowed property type %T, expecting bool", v)
+-		}
+-		decision.Allow = &vv
+-	}
+-
+-	if v, ok := vt["deny_msg"]; ok {
+-		if vv, ok := v.([]any); ok {
+-			for _, m := range vv {
+-				if m, ok := m.(string); ok {
+-					decision.DenyMessages = append(decision.DenyMessages, m)
+-				}
+-			}
+-		}
+-	}
+-
+-	if v, ok := vt["caps"]; ok {
+-		vv, ok := v.(map[string]any)
+-		if !ok {
+-			return nil, errors.Errorf("invalid caps property type %T, expecting object", v)
+-		}
+-		decision.Caps = make(Caps, len(vv))
+-		for k, cv := range vv {
+-			if _, ok := KnownCaps[k]; !ok {
+-				return nil, errors.Errorf("unknown policy cap %q", k)
+-			}
+-			b, ok := cv.(bool)
+-			if !ok {
+-				return nil, errors.Errorf("invalid caps.%s property type %T, expecting bool", k, cv)
+-			}
+-			decision.Caps[k] = b
+-		}
+-	}
+-
+-	return decision, nil
+-}
+-
+-func (p *Policy) resolveUnknowns(ctx context.Context, input *Input, req *policysession.CheckPolicyRequest, defaultPlatform *ocispecs.Platform, unk []string, st *state) (bool, *gwpb.ResolveSourceMetaRequest, error) {
+-	var resolver SourceMetadataResolver
+-	if p.opt.SourceResolver != nil {
+-		resolver = p.opt.SourceResolver
+-	}
+-
+-	if st != nil && st.checksumNeededForSignature != nil {
+-		next := &gwpb.ResolveSourceMetaRequest{
+-			Source: req.Source.Source,
+-		}
+-		if req.Platform != nil {
+-			next.Platform = req.Platform
+-		}
+-		if err := AddUnknownsWithLogger(p.opt.Log, next, normalizeNodeUnknowns(unk)); err != nil {
+-			return false, nil, err
+-		}
+-		next.HTTP = &gwpb.ResolveSourceHTTPRequest{
+-			ChecksumRequest: st.checksumNeededForSignature.CloneVT(),
+-		}
+-		p.log(logrus.InfoLevel, "policy decision for source %s: resolve missing fields %+v", sourceName(req), summarizeUnknownsForLog(unk))
+-		return false, next, nil
+-	}
+-
+-	retry, next, err := ResolveInputUnknowns(ctx, input, req.Source.Source, unk, req.Platform, defaultPlatform, resolver, p.opt.VerifierProvider, p.opt.Log)
+-	if err != nil {
+-		return false, nil, err
+-	}
+-	if next != nil {
+-		p.log(logrus.InfoLevel, "policy decision for source %s: resolve missing fields %+v", sourceName(req), summarizeUnknownsForLog(unk))
+-		return false, next, nil
+-	}
+-	return retry, nil, nil
+-}
+-
+-func platformFromReq(req *policysession.CheckPolicyRequest) (*ocispecs.Platform, error) {
+-	if req.Platform != nil {
+-		platformStr := req.Platform.OS + "/" + req.Platform.Architecture
+-		if req.Platform.Variant != "" {
+-			platformStr += "/" + req.Platform.Variant
+-		}
+-		pl, err := platforms.Parse(platformStr)
+-		if err != nil {
+-			return nil, errors.Wrapf(err, "failed to parse platform")
+-		}
+-		pl = platforms.Normalize(pl)
+-		return &pl, nil
+-	}
+-	return nil, nil
+-}
+-
+-func sourceName(req *policysession.CheckPolicyRequest) string {
+-	name := req.Source.Source.Identifier
+-	if p, _ := platformFromReq(req); p != nil {
+-		name += " (" + platforms.Format(*p) + ")"
+-	}
+-	return name
+-}
+-
+-func (p *Policy) Print(ctx print.Context, msg string) error {
+-	if p.opt.Log != nil {
+-		p.opt.Log(logrus.InfoLevel, ctx.Location.Format("%s", msg))
+-	}
+-	return nil
+-}
+-
+-var defaultPorts = map[string]string{
+-	"http":  "80",
+-	"https": "443",
+-	"ssh":   "22",
+-	"git":   "9418",
+-}
+-
+-func normalizeHost(kind string, u *url.URL) (string, error) {
+-	host := u.Hostname()
+-	if addr, err := netip.ParseAddr(host); err == nil {
+-		host = addr.String()
+-	} else {
+-		if isASCIIHost(host) {
+-			host = strings.ToLower(host)
+-		} else {
+-			// Match the IDNA lookup mapping used by Go's HTTP transport.
+-			host, err = idna.Lookup.ToASCII(host)
+-			if err != nil {
+-				return "", errors.Wrapf(err, "invalid %s host %q", kind, u.Hostname())
+-			}
+-		}
+-		// Match an absolute DNS name to the corresponding policy hostname.
+-		host = strings.TrimSuffix(host, ".")
+-	}
+-	port := u.Port()
+-	if port != "" {
+-		p, err := strconv.ParseUint(port, 10, 16)
+-		if err != nil {
+-			return "", errors.Wrapf(err, "invalid %s port %q", kind, port)
+-		}
+-		port = strconv.FormatUint(p, 10)
+-	}
+-	if port == defaultPorts[u.Scheme] {
+-		port = ""
+-	}
+-	if port != "" {
+-		return net.JoinHostPort(host, port), nil
+-	}
+-	if strings.Contains(host, ":") {
+-		return "[" + host + "]", nil
+-	}
+-	return host, nil
+-}
+-
+-func normalizeGitHost(u *gitutil.GitURL) (string, error) {
+-	host, err := normalizeHost("git", &url.URL{Scheme: u.Scheme, Host: u.Host})
+-	if err != nil {
+-		return "", errors.Wrap(err, "failed to normalize git source host")
+-	}
+-	return host, nil
+-}
+-
+-func isASCIIHost(host string) bool {
+-	for i := 0; i < len(host); i++ {
+-		if host[i] >= 0x80 {
+-			return false
+-		}
+-	}
+-	return true
+-}
+-
+-func sourceToInput(ctx context.Context, getVerifier PolicyVerifierProvider, src *gwpb.ResolveSourceMetaResponse, platform *ocispecs.Platform, logf func(logrus.Level, string)) (Input, []string, error) {
+-	var inp Input
+-	var unknowns []string
+-
+-	if src == nil || src.Source == nil {
+-		return inp, nil, errors.Errorf("no source info in request")
+-	}
+-
+-	scheme, refstr, ok := strings.Cut(src.Source.Identifier, "://")
+-	if !ok {
+-		return inp, nil, errors.Errorf("invalid source identifier: %s", src.Source.Identifier)
+-	}
+-	scheme = strings.ToLower(scheme)
+-
+-	switch scheme {
+-	case "http", "https":
+-		u, err := url.Parse(src.Source.Identifier)
+-		if err != nil {
+-			return inp, nil, errors.Wrapf(err, "failed to parse http source url")
+-		}
+-		host, err := normalizeHost("http", u)
+-		if err != nil {
+-			return inp, nil, errors.Wrap(err, "failed to normalize http source host")
+-		}
+-		inp.HTTP = &HTTP{
+-			URL:    src.Source.Identifier,
+-			Schema: scheme,
+-			Host:   host,
+-			Path:   u.Path,
+-			Query:  u.Query(),
+-		}
+-		if src.HTTP != nil {
+-			inp.HTTP.Checksum = src.HTTP.Checksum
+-			if src.HTTP.ChecksumResponse != nil {
+-				inp.HTTP.checksumResponseForSignature = &httpChecksumResponseForSignature{
+-					Digest: src.HTTP.ChecksumResponse.Digest,
+-					Suffix: slices.Clone(src.HTTP.ChecksumResponse.Suffix),
+-				}
+-			}
+-		}
+-		if inp.HTTP.Checksum == "" {
+-			unknowns = append(unknowns, "input.http.checksum")
+-		}
+-		if _, ok := src.Source.Attrs[pb.AttrHTTPAuthHeaderSecret]; ok {
+-			inp.HTTP.HasAuth = true
+-		}
+-	case "git":
+-		if !gitutil.IsGitTransport(refstr) {
+-			refstr = "https://" + refstr
+-		}
+-		u, err := gitutil.ParseURL(refstr)
+-		if err != nil {
+-			return inp, nil, err
+-		}
+-		host, err := normalizeGitHost(u)
+-		if err != nil {
+-			return inp, nil, err
+-		}
+-		g := &Git{
+-			Schema: u.Scheme,
+-			Remote: u.Remote,
+-			Host:   host,
+-		}
+-		var ref string
+-		var isFullRef bool
+-		if u.Opts != nil {
+-			ref = u.Opts.Ref
+-			g.Subdir = u.Opts.Subdir
+-			if sd := path.Clean(g.Subdir); sd == "/" || sd == "." {
+-				g.Subdir = ""
+-			}
+-		}
+-		if v, ok := src.Source.Attrs[pb.AttrFullRemoteURL]; ok {
+-			if !gitutil.IsGitTransport(v) {
+-				v = "https://" + v
+-			}
+-			u, err := gitutil.ParseURL(v)
+-			if err != nil {
+-				return inp, nil, err
+-			}
+-			g.Schema = u.Scheme
+-			g.Remote = u.Remote
+-			g.Host, err = normalizeGitHost(u)
+-			if err != nil {
+-				return inp, nil, err
+-			}
+-			g.FullURL = v
+-		}
+-		if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+-			g.TagName = tag
+-			isFullRef = true
+-		}
+-		if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+-			g.Branch = branch
+-			isFullRef = true
+-		}
+-
+-		if gitutil.IsCommitSHA(ref) {
+-			g.IsCommitRef = true
+-			g.Checksum = ref
+-			g.CommitChecksum = ref
+-			isFullRef = true
+-		}
+-
+-		unk := []string{}
+-
+-		if src.Git == nil {
+-			if !isFullRef {
+-				unk = append(unk, "tagName", "branch", "ref")
+-			} else {
+-				g.Ref = ref
+-			}
+-			if g.Checksum == "" {
+-				unk = append(unk, "checksum", "isAnnotatedTag", "commitChecksum", "isSHA256")
+-			}
+-			unk = append(unk, "tag", "commit")
+-		} else {
+-			g.Ref = src.Git.Ref
+-			if tag, ok := strings.CutPrefix(g.Ref, "refs/tags/"); ok {
+-				g.TagName = tag
+-			}
+-			if branch, ok := strings.CutPrefix(g.Ref, "refs/heads/"); ok {
+-				g.Branch = branch
+-			}
+-			g.Checksum = src.Git.Checksum
+-			g.CommitChecksum = src.Git.CommitChecksum
+-			if g.CommitChecksum == "" {
+-				g.CommitChecksum = g.Checksum
+-			}
+-			if g.Checksum != g.CommitChecksum {
+-				g.IsAnnotatedTag = true
+-			}
+-
+-			if len(src.Git.CommitObject) == 0 {
+-				unk = append(unk, "commit", "tag")
+-			} else {
+-				obj, err := gitobject.Parse(src.Git.CommitObject)
+-				if err != nil {
+-					return inp, nil, err
+-				}
+-				if err := obj.VerifyChecksum(g.CommitChecksum); err != nil {
+-					return inp, nil, err
+-				}
+-				c, err := obj.ToCommit()
+-				if err != nil {
+-					return inp, nil, err
+-				}
+-				g.Commit = &Commit{
+-					Tree:      c.Tree,
+-					Message:   c.Message,
+-					Parents:   c.Parents,
+-					Author:    Actor(c.Author),
+-					Committer: Actor(c.Committer),
+-					obj:       obj,
+-				}
+-				s := parseGitSignature(obj)
+-				g.Commit.PGPSignature = s.PGPSignature
+-				g.Commit.SSHSignature = s.SSHSignature
+-
+-				if dt := src.Git.TagObject; len(dt) > 0 {
+-					obj, err := gitobject.Parse(src.Git.TagObject)
+-					if err != nil {
+-						return inp, nil, err
+-					}
+-					if err := obj.VerifyChecksum(g.Checksum); err != nil {
+-						return inp, nil, err
+-					}
+-					t, err := obj.ToTag()
+-					if err != nil {
+-						return inp, nil, err
+-					}
+-					g.Tag = &Tag{
+-						Object:  t.Object,
+-						Message: t.Message,
+-						Type:    t.Type,
+-						Tag:     t.Tag,
+-						Tagger:  Actor(t.Tagger),
+-						obj:     obj,
+-					}
+-					s := parseGitSignature(obj)
+-					g.Tag.PGPSignature = s.PGPSignature
+-					g.Tag.SSHSignature = s.SSHSignature
+-				}
+-			}
+-		}
+-
+-		if len(g.Checksum) == 64 {
+-			g.IsSHA256 = true
+-		}
+-
+-		unknowns = append(unknowns, withPrefix(unk, "input.git.")...)
+-		inp.Git = g
+-	case "docker-image":
+-		ref, err := reference.ParseNormalizedNamed(refstr)
+-		if err != nil {
+-			return inp, nil, errors.Wrapf(err, "failed to parse image source reference")
+-		}
+-		inp.Image = &Image{
+-			Ref:      ref.String(),
+-			Host:     reference.Domain(ref),
+-			Repo:     reference.FamiliarName(ref),
+-			FullRepo: ref.Name(),
+-		}
+-		if digested, ok := ref.(reference.Canonical); ok {
+-			inp.Image.Checksum = digested.Digest().String()
+-			inp.Image.IsCanonical = true
+-		}
+-		if tagged, ok := ref.(reference.Tagged); ok {
+-			inp.Image.Tag = tagged.Tag()
+-		}
+-		if platform == nil {
+-			return inp, nil, errors.Errorf("platform required for image source")
+-		}
+-		inp.Image.Platform = platforms.Format(*platform)
+-		inp.Image.OS = platform.OS
+-		inp.Image.Architecture = platform.Architecture
+-		inp.Image.Variant = platform.Variant
+-
+-		configFields := []string{
+-			"labels", "user", "volumes", "workingDir", "env",
+-		}
+-
+-		if src.Image == nil {
+-			if !inp.Image.IsCanonical {
+-				unknowns = append(unknowns, "input.image.checksum")
+-			}
+-			unknowns = append(unknowns, withPrefix(configFields, "input.image.")...)
+-			unknowns = append(unknowns, "input.image.hasProvenance", "input.image.provenance", "input.image.signatures")
+-		} else {
+-			inp.Image.Checksum = src.Image.Digest
+-			if cfg := src.Image.Config; cfg != nil {
+-				var img ocispecs.Image
+-				if err := json.Unmarshal(cfg, &img); err != nil {
+-					return inp, nil, errors.Wrapf(err, "failed to unmarshal image config")
+-				}
+-				if img.Created != nil {
+-					inp.Image.CreatedTime = img.Created.Format(time.RFC3339)
+-				}
+-				inp.Image.Labels = img.Config.Labels
+-				inp.Image.Env = img.Config.Env
+-				inp.Image.User = img.Config.User
+-				inp.Image.Volumes = make([]string, 0, len(img.Config.Volumes))
+-				for v := range img.Config.Volumes {
+-					inp.Image.Volumes = append(inp.Image.Volumes, v)
+-				}
+-				inp.Image.WorkingDir = img.Config.WorkingDir
+-			} else {
+-				unknowns = append(unknowns, withPrefix(configFields, "input.image.")...)
+-			}
+-
+-			if ac := src.Image.AttestationChain; ac != nil {
+-				if prv, err := parseProvenance(ac, logf); err != nil {
+-					if logf != nil {
+-						logf(logrus.DebugLevel, fmt.Sprintf("failed to parse image provenance: %v", err))
+-					}
+-				} else {
+-					inp.Image.Provenance = prv
+-				}
+-				inp.Image.HasProvenance = ac.AttestationManifest != "" || inp.Image.Provenance != nil
+-				if getVerifier != nil {
+-					signatures, err := parseSignatures(ctx, getVerifier, ac, platform)
+-					if err != nil {
+-						if logf != nil {
+-							logf(logrus.DebugLevel, fmt.Sprintf("failed to parse image signatures: %v", err))
+-						}
+-					} else {
+-						inp.Image.Signatures = signatures
+-					}
+-				}
+-			} else {
+-				unknowns = append(unknowns, "input.image.hasProvenance", "input.image.provenance", "input.image.signatures")
+-			}
+-		}
+-	case "local":
+-		inp.Local = &Local{
+-			Name: refstr,
+-		}
+-	default:
+-		// oci-layout not supported yet
+-		return inp, nil, errors.Errorf("unsupported source scheme: %s", scheme)
+-	}
+-
+-	return inp, unknowns, nil
+-}
+-
+-func withPrefix(arr []string, prefix string) []string {
+-	out := make([]string, len(arr))
+-	for i, s := range arr {
+-		out[i] = prefix + s
+-	}
+-	return out
+-}
+-
+-func applyEnvWithDepth(inp *Input, env Env, depth int) {
+-	if inp == nil {
+-		return
+-	}
+-	inp.Env = env
+-	inp.Env.Depth = depth
+-	if inp.Image == nil || inp.Image.Provenance == nil || len(inp.Image.Provenance.Materials) == 0 {
+-		return
+-	}
+-	for i := range inp.Image.Provenance.Materials {
+-		applyEnvWithDepth(&inp.Image.Provenance.Materials[i], env, depth+1)
+-	}
+-}
+-
+-func AddUnknowns(req *gwpb.ResolveSourceMetaRequest, unk []string) error {
+-	return AddUnknownsWithLogger(nil, req, unk)
+-}
+-
+-func AddUnknownsWithLogger(logf func(logrus.Level, string), req *gwpb.ResolveSourceMetaRequest, unk []string) error {
+-	unk2 := make([]string, 0, len(unk))
+-	for _, u := range unk {
+-		switch u {
+-		case "image", "git", "http", "local":
+-			// parents are returned as unknowns for some reason, ignore
+-			continue
+-		default:
+-			unk2 = append(unk2, u)
+-		}
+-	}
+-	if len(unk2) == 0 {
+-		return nil
+-	}
+-
+-	if logf != nil {
+-		logf(logrus.DebugLevel, fmt.Sprintf("collected unknowns: %+v", unk2))
+-	}
+-	for _, u := range unk2 {
+-		if u == "image.provenance" || strings.HasPrefix(u, "image.provenance.") {
+-			if req.Image == nil {
+-				req.Image = &gwpb.ResolveSourceImageRequest{
+-					NoConfig: true,
+-				}
+-			}
+-			req.Image.AttestationChain = true
+-			req.Image.ResolveAttestations = appendUnique(req.Image.ResolveAttestations, resolveProvenanceAttestations...)
+-			continue
+-		}
+-
+-		switch u {
+-		case "image.checksum", "image.labels", "image.user", "image.volumes", "image.workingDir", "image.env":
+-			if req.Image == nil {
+-				req.Image = &gwpb.ResolveSourceImageRequest{}
+-			}
+-			req.Image.NoConfig = false
+-		case "image.hasProvenance", "image.signatures":
+-			if req.Image == nil {
+-				req.Image = &gwpb.ResolveSourceImageRequest{
+-					NoConfig: true,
+-				}
+-			}
+-			req.Image.AttestationChain = true
+-
+-		case "http.checksum":
+-			// HTTP checksums are resolved by BuildKit for the HTTP source itself.
+-
+-		case "git.ref", "git.checksum", "git.commitChecksum", "git.isAnnotatedTag", "git.isSHA256", "git.tagName", "git.branch":
+-			if req.Git == nil {
+-				req.Git = &gwpb.ResolveSourceGitRequest{}
+-			}
+-		case "git.commit", "git.tag":
+-			if req.Git == nil {
+-				req.Git = &gwpb.ResolveSourceGitRequest{}
+-			}
+-			req.Git.ReturnObject = true
+-
+-		default:
+-			return errors.Errorf("unhandled unknown property %s", u)
+-		}
+-	}
+-	return nil
+-}
+-
+-func collectUnknowns(mods []*ast.Module, allowed []string) []string {
+-	seen := map[string]struct{}{}
+-	var out []string
+-
+-	for _, mod := range mods {
+-		ast.WalkRefs(mod, func(ref ast.Ref) bool {
+-			if ref.HasPrefix(ast.InputRootRef) {
+-				s := trimKey(ref.String())
+-				if s == "" {
+-					return true
+-				}
+-				if _, ok := seen[s]; !ok {
+-					seen[s] = struct{}{}
+-					out = append(out, s)
+-				}
+-			}
+-			return true
+-		})
+-	}
+-	if allowed == nil {
+-		return out
+-	}
+-
+-	valid := map[string]struct{}{}
+-	for _, k := range allowed {
+-		k = trimKey(k)
+-		if k == "" {
+-			continue
+-		}
+-		valid[k] = struct{}{}
+-	}
+-
+-	filtered := make([]string, 0, len(out))
+-	filteredSeen := map[string]struct{}{}
+-	for _, k := range out {
+-		matched, ok := matchAllowedOrParent(k, valid)
+-		if !ok {
+-			continue
+-		}
+-		if _, exists := filteredSeen[matched]; exists {
+-			continue
+-		}
+-		filteredSeen[matched] = struct{}{}
+-		filtered = append(filtered, matched)
+-	}
+-
+-	return filtered
+-}
+-
+-func matchAllowedOrParent(key string, allowed map[string]struct{}) (string, bool) {
+-	if _, ok := allowed[key]; ok {
+-		return key, true
+-	}
+-	// Find the nearest parent on a component boundary.
+-	for i := len(key) - 1; i >= 0; i-- {
+-		switch key[i] {
+-		case '.', '[':
+-			if i == 0 {
+-				continue
+-			}
+-			candidate := key[:i]
+-			if _, ok := allowed[candidate]; ok {
+-				return candidate, true
+-			}
+-		}
+-	}
+-	return "", false
+-}
+-
+-func runtimeUnknownInputRefs(st *state) []string {
+-	if st == nil || len(st.Unknowns) == 0 {
+-		return nil
+-	}
+-	var out []string
+-	if _, ok := st.Unknowns[funcVerifyGitSignature]; ok {
+-		out = append(out, "git.commit")
+-	}
+-	if _, ok := st.Unknowns[funcArtifactAttestation]; ok {
+-		out = append(out, "http.checksum")
+-	} else if _, ok := st.Unknowns[funcGithubAttestation]; ok {
+-		out = append(out, "http.checksum")
+-	}
+-	return out
+-}
+-
+-func summarizeUnknownsForLog(unk []string) []string {
+-	out := make([]string, 0, len(unk))
+-	seen := map[string]struct{}{}
+-	for _, u := range unk {
+-		u = strings.TrimPrefix(u, "input.")
+-		if strings.HasPrefix(u, "image.signatures") {
+-			u = "image.signatures"
+-		}
+-		if strings.HasPrefix(u, "image.provenance") {
+-			u = "image.provenance"
+-		}
+-		if u == "image" {
+-			continue
+-		}
+-		if _, ok := seen[u]; ok {
+-			continue
+-		}
+-		seen[u] = struct{}{}
+-		out = append(out, u)
+-	}
+-	return out
+-}
+-
+-func appendUnique(dst []string, values ...string) []string {
+-	for _, v := range values {
+-		if !slices.Contains(dst, v) {
+-			dst = append(dst, v)
+-		}
+-	}
+-	return dst
+-}
+-
+-func hasHTTPUnknowns(unk []string) bool {
+-	for _, u := range unk {
+-		if strings.HasPrefix(u, "http.") {
+-			return true
+-		}
+-	}
+-	return false
+-}
+-
+-func trimKey(s string) string {
+-	s = strings.TrimPrefix(s, "input.")
+-	if strings.HasPrefix(s, "image.provenance.materials[") {
+-		return s
+-	}
+-
+-	const (
+-		dot = '.'
+-		sb  = '['
+-	)
+-
+-	components := 0
+-	for i, r := range s {
+-		if r == dot || r == sb {
+-			components++
+-			if components == 2 {
+-				return s[:i]
+-			}
+-		}
+-	}
+-	return s
+-}
+-
+-func funcNoInput(f func(*rego.Rego)) func(*state) func(*rego.Rego) {
+-	return func(_ *state) func(*rego.Rego) {
+-		return f
+-	}
+-}

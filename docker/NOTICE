@@ -17,8 +17,9 @@ cli-plugins/docker-buildx is built from Buildx
 (https://github.com/docker/buildx), Apache License 2.0, with the patches of
 https://github.com/shibukawa/bacon-contrib/tree/main/docker/patches/buildx
 applied, written for bacon, Apache License 2.0. They leave out the drivers
-kubernetes, docker-container and cloud, and take the credentials for a cache
-in S3 only from the environment.
+kubernetes, docker-container and cloud and the engine for build policies
+(a build that has a policy fails instead), and take the credentials for a
+cache in S3 only from the environment.
 
 cli-plugins/docker-compose is built from Docker Compose
 (https://github.com/docker/compose), Apache License 2.0, unchanged.
