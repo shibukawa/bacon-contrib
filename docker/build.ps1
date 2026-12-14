@@ -177,8 +177,7 @@ foreach ($p in $Platform) {
         $said = (& $docker ps 2>&1 | Out-String)
         if ($LASTEXITCODE -ne 0) {
             if ($said -notlike '*build for bacon*tct serve*') { throw "docker ps without bacon serve says only: $said" }
-            Write-Output ($said.Trim() -split '?
-' | Select-Object -Skip 1 | ForEach-Object { "  $_" })
+            Write-Output ($said.Trim() -split '\r?\n' | Select-Object -Skip 1 | ForEach-Object { "  $_" })
         }
         $PSNativeCommandUseErrorActionPreference = $true
         Remove-Item Env:DOCKER_CONFIG
