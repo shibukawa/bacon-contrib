@@ -34,7 +34,7 @@ buildinfo.txt the versions of the C libraries and compilers
 Each is built with musl (`-musl`), static and not PIE: an `ET_EXEC` file
 without an interpreter, at the usual address 0x400000. `hello`, `bench` and
 `exc` are also built with glibc (`-glibc`), the same way, and `bench`,
-`micro`, `lua`, `sqlite3` and `rust` also as static PIE (`-pie`), to compare
+`micro`, `lua` and `sqlite3` also as static PIE (`-pie`), to compare
 with the programs that bacon runs as they are. The build checks each file's
 kind with `readelf`.
 

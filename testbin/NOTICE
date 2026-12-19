@@ -18,8 +18,8 @@ compiler:
   testbin-<version>-sources.tar.gz of the same release, and the sources of
   the programs are in testbin/src; with the build scripts, they can be
   linked again with another build of the library
-- rust-musl and rust-musl-pie: the standard library of Rust (MIT license or
-  Apache License 2.0, rust-*.txt) and the musl that comes with it
+- rust-musl: the standard library of Rust (MIT license or Apache License
+  2.0, rust-*.txt) and the musl that comes with it
 
 lua-musl and lua-musl-pie are built from Lua (https://www.lua.org), MIT
 license (lua-COPYRIGHT.txt), unchanged.

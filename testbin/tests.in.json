@@ -17,6 +17,5 @@
   {"name": "bench-musl-pie", "file": "bin/bench-musl-pie", "args": ["1"]},
   {"name": "micro-musl-pie", "file": "bin/micro-musl-pie", "args": []},
   {"name": "lua-musl-pie", "file": "bin/lua-musl-pie", "args": ["/t/data/bench.lua", "1"]},
-  {"name": "sqlite3-musl-pie", "file": "bin/sqlite3-musl-pie", "args": ["/tmp/t.db"], "stdin": "data/sql.sql"},
-  {"name": "rust-musl-pie", "file": "bin/rust-musl-pie", "args": ["1"]}
+  {"name": "sqlite3-musl-pie", "file": "bin/sqlite3-musl-pie", "args": ["/tmp/t.db"], "stdin": "data/sql.sql"}
 ]
