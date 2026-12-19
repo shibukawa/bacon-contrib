@@ -54,8 +54,8 @@ index 0000000..e342169
 +	// The name it was called by: the package has it as bacon-docker, and
 +	// "docker" is a link that the user may or may not have.
 +	name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
-+	msg := "\nThis docker command is the build for bacon. It talks to bacon serve (tct serve) at\n" +
-+		host + ", which does not answer. Start it with: tct serve"
++	msg := "\nThis docker command is the build for bacon. It talks to bacon serve at\n" +
++		host + ", which does not answer. Start it with: bacon serve"
 +	if engine := dockerEngine(); engine != "" {
 +		msg += "\n\nDocker's own engine seems to run on this machine (" + engine + ").\n" +
 +			"To use that one, take Docker's own docker command: if \"docker\" is the link to bacon-docker,\n" +

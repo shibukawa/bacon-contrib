@@ -9,7 +9,7 @@ index 9ef121f..86edb1e 100644
 -		"additionalHelp":      "For more help on how to use Docker, head to https://docs.docker.com/go/guides/",
 +		"additionalHelp": "For more help on how to use Docker, head to https://docs.docker.com/go/guides/\n\n" +
 +			"This docker command was built for bacon (https://github.com/shibukawa/bacon-contrib), not by Docker.\n" +
-+			"It talks to bacon serve (tct serve) at tcp://127.0.0.1:2375, unless DOCKER_HOST, -H or a context\n" +
++			"It talks to bacon serve at tcp://127.0.0.1:2375, unless DOCKER_HOST, -H or a context\n" +
 +			"names another address. The commands for swarm, engine plugins and checkpoints are left out.",
  		"docs.code-delimiter": `"`, // https://github.com/docker/cli-docs-tool/blob/77abede22166eaea4af7335096bdcedd043f5b19/annotation/annotation.go#L20-L22
  	}

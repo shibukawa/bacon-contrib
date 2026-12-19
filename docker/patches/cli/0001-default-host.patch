@@ -35,7 +35,7 @@ index dcbbb7e..f22ed71 100644
  	// DefaultNamedPipe defines the default named pipe used by docker on Windows
  	defaultNamedPipe = `//./pipe/docker_engine`
 +	// baconHost is the default host of this build: the address that
-+	// "bacon serve" (tct serve) listens on unless it is told another one.
++	// "bacon serve" listens on unless it is told another one.
 +	baconHost = "tcp://127.0.0.1:2375"
  	// hostGatewayName defines a special string which users can append to --add-host
  	// to add an extra entry in /etc/hosts that maps host.docker.internal to the host IP
@@ -50,7 +50,7 @@ index 7cddd45..904174f 100644
  // defaultHost constant defines the default host string used by docker on other hosts than Windows
 -const defaultHost = "unix://" + defaultUnixSocket
 +//
-+// bacon: where "bacon serve" (tct serve) listens by default, instead of the
++// bacon: where "bacon serve" listens by default, instead of the
 +// socket of Docker's own engine.
 +const defaultHost = baconHost
  
@@ -66,7 +66,7 @@ index 1e42a2d..4a3f5c7 100644
  // defaultHost constant defines the default host string used by docker on Windows
 -const defaultHost = "npipe://" + defaultNamedPipe
 +//
-+// bacon: where "bacon serve" (tct serve) listens by default, instead of the
++// bacon: where "bacon serve" listens by default, instead of the
 +// named pipe of Docker's own engine.
 +const defaultHost = baconHost
  
