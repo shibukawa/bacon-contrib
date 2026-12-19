@@ -1,0 +1,34 @@
+The programs in bin/ are test programs for bacon. They are not meant for any
+other use.
+
+hello, bench, exc, alt, micro and rust are built from the sources in
+https://github.com/shibukawa/bacon-contrib/tree/main/testbin/src, written for
+bacon, Apache License 2.0 (LICENSE.txt). The data files in data/ are too.
+
+They are linked statically with their C library and the runtime of their
+compiler:
+
+- the programs whose names have -musl: musl (MIT license,
+  musl-copyright.txt), as Alpine Linux ships it, and the runtime libraries
+  of GCC (libgcc, libstdc++; GPL 3 with the GCC Runtime Library Exception,
+  gcc-runtime-copyright.txt)
+- the programs whose names have -glibc: the GNU C Library (LGPL 2.1 or later,
+  glibc-copyright.txt), as Debian ships it, and the runtime libraries of GCC.
+  The source of the GNU C Library that they were linked with is in
+  testbin-<version>-sources.tar.gz of the same release, and the sources of
+  the programs are in testbin/src; with the build scripts, they can be
+  linked again with another build of the library
+- rust-musl and rust-musl-pie: the standard library of Rust (MIT license or
+  Apache License 2.0, rust-*.txt) and the musl that comes with it
+
+lua-musl and lua-musl-pie are built from Lua (https://www.lua.org), MIT
+license (lua-COPYRIGHT.txt), unchanged.
+
+sqlite3-musl and sqlite3-musl-pie are the shell of SQLite
+(https://sqlite.org), built from the amalgamation, unchanged. SQLite is in
+the public domain.
+
+busybox-musl is built from BusyBox (https://busybox.net), GPL 2
+(busybox-LICENSE.txt), unchanged, with its default configuration but static
+and without tc. Its source and the configuration are in
+testbin-<version>-sources.tar.gz of the same release.

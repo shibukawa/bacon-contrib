@@ -1,0 +1,22 @@
+[
+  {"name": "hello-musl", "file": "bin/hello-musl", "args": []},
+  {"name": "bench-musl", "file": "bin/bench-musl", "args": ["1"]},
+  {"name": "exc-musl", "file": "bin/exc-musl", "args": []},
+  {"name": "alt-musl", "file": "bin/alt-musl", "args": []},
+  {"name": "micro-musl", "file": "bin/micro-musl", "args": []},
+  {"name": "lua-musl", "file": "bin/lua-musl", "args": ["/t/data/bench.lua", "1"]},
+  {"name": "sqlite3-musl", "file": "bin/sqlite3-musl", "args": ["/tmp/t.db"], "stdin": "data/sql.sql"},
+  {"name": "busybox-musl", "file": "bin/busybox-musl", "args": ["sh", "/t/data/stress.sh", "20000"]},
+  {"name": "busybox-musl-exit", "file": "bin/busybox-musl", "args": ["sh", "-c", "echo out; echo err >&2; exit 3"]},
+  {"name": "rust-musl", "file": "bin/rust-musl", "args": ["1"]},
+
+  {"name": "hello-glibc", "file": "bin/hello-glibc", "args": []},
+  {"name": "bench-glibc", "file": "bin/bench-glibc", "args": ["1"]},
+  {"name": "exc-glibc", "file": "bin/exc-glibc", "args": []},
+
+  {"name": "bench-musl-pie", "file": "bin/bench-musl-pie", "args": ["1"]},
+  {"name": "micro-musl-pie", "file": "bin/micro-musl-pie", "args": []},
+  {"name": "lua-musl-pie", "file": "bin/lua-musl-pie", "args": ["/t/data/bench.lua", "1"]},
+  {"name": "sqlite3-musl-pie", "file": "bin/sqlite3-musl-pie", "args": ["/tmp/t.db"], "stdin": "data/sql.sql"},
+  {"name": "rust-musl-pie", "file": "bin/rust-musl-pie", "args": ["1"]}
+]
