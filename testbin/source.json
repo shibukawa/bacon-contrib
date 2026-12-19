@@ -1,0 +1,25 @@
+{
+  "images": {
+    "alpine": "alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+    "debian": "debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747",
+    "rust": "rust:1.100.1-alpine3.25@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0"
+  },
+  "lua": {
+    "version": "5.4.7",
+    "url": "https://www.lua.org/ftp/lua-5.4.7.tar.gz",
+    "sha256": "9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30"
+  },
+  "sqlite": {
+    "version": "3.47.2",
+    "url": "https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip",
+    "sha256": "aa73d8748095808471deaa8e6f34aa700e37f2f787f4425744f53fdd15a89c40"
+  },
+  "busybox": {
+    "version": "1.36.1",
+    "url": "https://busybox.net/downloads/busybox-1.36.1.tar.bz2",
+    "sha256": "b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314"
+  },
+  "rust": {
+    "version": "1.100.1"
+  }
+}
