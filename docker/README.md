@@ -1,9 +1,8 @@
 # docker command for bacon
 
 The `docker` command with the `compose` and `buildx` plugins, built from the
-sources of Docker's CLI so that it works with `bacon serve` (`tct serve`)
-without settings. bacon has the Docker Engine API but no `docker` command of
-its own.
+sources of Docker's CLI so that it works with `bacon serve` without settings.
+bacon has the Docker Engine API but no `docker` command of its own.
 
 ```
 bacon-docker(.exe)
@@ -33,7 +32,7 @@ command; a link in another directory works if it is a symbolic link.
 | `cli/0002-plugins-beside-the-command.patch` | Plugins are also looked for in `cli-plugins` beside the command, after those of the user in `~/.docker/cli-plugins` |
 | `cli/0003-no-swarm.patch` | Leaves out the commands for what bacon does not have: `swarm`, `service`, `stack`, `node`, `secret`, `config`, `plugin`, `checkpoint` |
 | `cli/0004-help.patch` | `docker --help` says that this build is for bacon and not by Docker |
-| `cli/0005-say-what-to-start.patch` | If nothing answers at the default host, the command says that it is the build for bacon and that `tct serve` has to run. If Docker's own engine seems to run, it also says how to use that one: by removing the link named `docker` or installing Docker's command again, or with `-H` |
+| `cli/0005-say-what-to-start.patch` | If nothing answers at the default host, the command says that it is the build for bacon and that `bacon serve` has to run. If Docker's own engine seems to run, it also says how to use that one: by removing the link named `docker` or installing Docker's command again, or with `-H` |
 | `cli/0006-send-no-telemetry.patch` | Nothing about the use of the command is sent. Docker's build sends it to the address that Docker Desktop names, with gRPC, which this build does not contain |
 | `buildx/0001-only-the-drivers-that-work.patch` | Only the drivers `docker` and `remote`. `kubernetes` is left out, and so are `docker-container`, which needs a container with rights that bacon does not give, and `cloud`, a service of Docker |
 | `buildx/0002-aws-credentials-from-the-environment.patch` | For a cache in S3, the credentials are only taken from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, or from the `--cache-to` options, not from profiles, SSO or roles |

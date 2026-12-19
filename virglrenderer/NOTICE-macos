@@ -1,0 +1,7 @@
+libvirglrenderer.1.dylib and virgl_render_server are built from virglrenderer
+(https://gitlab.freedesktop.org/virgl/virglrenderer), MIT license, unchanged.
+
+libvulkan.dylib is libMoltenVK.dylib of MoltenVK
+(https://github.com/KhronosGroup/MoltenVK), Apache License 2.0: the arm64 part
+of the released library, under the name of the Vulkan loader, with its install
+name changed and signed anew.
