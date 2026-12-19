@@ -2,7 +2,9 @@
   "images": {
     "alpine": "alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
     "debian": "debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747",
-    "rust": "rust:1.100.1-alpine3.25@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0"
+    "rust": "rust:1.100.1-alpine3.25@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0",
+    "go-alpine": "golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa",
+    "go-debian": "golang:1.27.5-trixie@sha256:7431b4b97b9492df0caa432bb1ea7f2c82c7018d2f7a19ae682695d521b74ac2"
   },
   "lua": {
     "version": "5.4.7",
@@ -21,5 +23,10 @@
   },
   "rust": {
     "version": "1.100.1"
+  },
+  "go-sqlite3": {
+    "module": "github.com/mattn/go-sqlite3",
+    "version": "v1.14.24",
+    "pinned": "src/dyn/cgosqlite/go.sum"
   }
 }

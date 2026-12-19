@@ -67,6 +67,9 @@ def run(t):
     if t["stdin"]:
         cmd.append("-i")
         stdin = open(os.path.join(pkg, t["stdin"]), "rb")
+    # Docker writes /etc/hosts of its own, unless one is mounted there.
+    if t["rootfs"] and os.path.exists(os.path.join(pkg, t["rootfs"], "etc/hosts")):
+        cmd += ["-v", os.path.join(pkg, t["rootfs"], "etc/hosts") + ":/etc/hosts:ro"]
     cmd += [image(t["rootfs"]), "/t/" + t["file"]] + t["args"]
     start = time.monotonic()
     p = subprocess.run(cmd, stdin=stdin, capture_output=True)

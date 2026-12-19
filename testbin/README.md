@@ -1,9 +1,9 @@
 # Test programs for bacon
 
-Linux programs in C, C++ and Rust, and Lua, SQLite and BusyBox, for bacon's
+Linux programs in C, C++, Rust and Go, and Lua, SQLite and BusyBox, for bacon's
 tests, with what each of them prints when it runs on Linux. bacon runs them
 and compares: on macOS without Hypervisor.framework, where bacon translates
-static programs at low addresses ahead of time, this is how the tests know
+programs at low addresses ahead of time, this is how the tests know
 that the translation does what the processor does. Building them needs
 compilers for Linux, which neither bacon's repository nor its CI should
 need.
@@ -13,6 +13,7 @@ The package is for Linux arm64:
 ```
 bin/          the programs
 data/         what they read: scripts, SQL
+rootfs/       loaders, libraries and /etc for the programs linked dynamically
 expected/     what each test printed on Linux (standard output)
 tests.json    the tests
 licenses/
@@ -30,13 +31,26 @@ buildinfo.txt the versions of the C libraries and compilers
 | `sqlite3` | the SQLite shell running `data/sql.sql` on a database in `/tmp` |
 | `busybox` | `sh` running `data/stress.sh`: a loop, `gzip`, `bzip2`, `sort`, `awk`, `sed` in pipes; and an exit code |
 | `rust` | Rust's standard library: threads, channels, `catch_unwind`, `HashMap`, `Box<dyn Fn>` |
+| `dyn` | C linked dynamically: `qsort` and `bsearch` calling back, threads, `snprintf`, signal handlers, `SIGSEGV` left with `longjmp`, `atexit` |
+| `dyncpp` | C++ with libstdc++ and libgcc_s shared: exceptions thrown in the library and through its frames (`std::call_once`), `std::function`, glibc's `backtrace()` |
+| `cgo` | Go with cgo: many calls into C, `qsort` with a C comparator, pthreads, C calling Go, `os/user` and `net.LookupHost` through libc |
+| `cgosqlite` | Go with github.com/mattn/go-sqlite3 (SQLite in C): inserts and a query in memory |
 
 Each is built with musl (`-musl`), static and not PIE: an `ET_EXEC` file
 without an interpreter, at the usual address 0x400000. `hello`, `bench` and
 `exc` are also built with glibc (`-glibc`), the same way, and `bench`,
 `micro`, `lua` and `sqlite3` also as static PIE (`-pie`), to compare
-with the programs that bacon runs as they are. The build checks each file's
-kind with `readelf`.
+with the programs that bacon runs as they are. `dyn`, `dyncpp`, `cgo` and
+`cgosqlite` are linked dynamically and not PIE (`ET_EXEC` with an
+interpreter), with musl in Go's image for Alpine (`-alpine`) and with glibc
+in Go's image for Debian (`-debian`). The build checks each file's kind with
+`readelf`.
+
+Their loaders and libraries are copied from the image that built them, at
+the same paths, following `NEEDED`: `rootfs/alpine` and `rootfs/debian` for
+C and Go, `rootfs/alpine-cxx` and `rootfs/debian-cxx` with libstdc++ and
+libgcc_s for C++. Each also has `/etc/passwd` (root), `/etc/hosts`
+(localhost) and, for glibc, `/etc/nsswitch.conf`.
 
 ## tests.json
 
@@ -66,9 +80,10 @@ standard input, or `null` for none. The test passes if the program prints
 on GitHub's runner, with the start of the container.
 
 `rootfs` is `null` for static programs. For programs that need a loader and
-libraries, it will name a directory of the package, such as `rootfs/musl`,
-whose files are the container's other files, beside `/t` and `/tmp`. Paths
-are relative to the package and use `/`; no file of the package is a link.
+libraries, it names a directory of the package, such as `rootfs/alpine`,
+whose files are the container's other files, beside `/t` and `/tmp`; its
+`/etc/hosts` is the container's. Paths are relative to the package and use
+`/`; no file of the package is a link.
 
 `build.sh` records `stdout` and `exit` by running each test twice in Docker
 on Linux arm64 (the two runs have to print the same), as described above.
@@ -78,8 +93,10 @@ The tests are in `tests.in.json`.
 
 `build.sh` builds on Linux arm64 with Docker, in containers of the images in
 `source.json`, pinned by digest: Alpine for musl, Debian for glibc, Rust's
-image for Alpine for Rust. Lua, SQLite and BusyBox are downloaded from the
-URLs in `source.json` and checked against their SHA-256. The packages that
+image for Alpine for Rust, Go's images for Alpine and Debian for the
+programs linked dynamically. Lua, SQLite and BusyBox are downloaded from the
+URLs in `source.json` and checked against their SHA-256; Go modules are
+checked against `go.sum`. The packages that
 the images install are those of the day: `buildinfo.txt` says which.
 
 ```
@@ -88,8 +105,10 @@ testbin/build.sh [PACKAGE_VERSION]
 
 It writes `dist/testbin-<version>-linux-arm64.tar.gz`, and
 `dist/testbin-<version>-sources.tar.gz` with the source of BusyBox (GPL) and
-its configuration, the source of the GNU C Library (LGPL) that the `-glibc`
-programs are linked with, and this directory.
+its configuration, the sources of the GNU C Library (LGPL) and of Debian's
+GCC (GPL with the runtime exception; libstdc++, libgcc_s), and of GCC as
+Alpine builds it (its aports directory and what `abuild fetch` gets), for
+what the programs and the rootfs trees have of them, and this directory.
 
 ## Releasing
 

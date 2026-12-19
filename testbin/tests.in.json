@@ -17,5 +17,14 @@
   {"name": "bench-musl-pie", "file": "bin/bench-musl-pie", "args": ["1"]},
   {"name": "micro-musl-pie", "file": "bin/micro-musl-pie", "args": []},
   {"name": "lua-musl-pie", "file": "bin/lua-musl-pie", "args": ["/t/data/bench.lua", "1"]},
-  {"name": "sqlite3-musl-pie", "file": "bin/sqlite3-musl-pie", "args": ["/tmp/t.db"], "stdin": "data/sql.sql"}
+  {"name": "sqlite3-musl-pie", "file": "bin/sqlite3-musl-pie", "args": ["/tmp/t.db"], "stdin": "data/sql.sql"},
+
+  {"name": "dyn-alpine", "file": "bin/dyn-alpine", "args": [], "rootfs": "rootfs/alpine"},
+  {"name": "dyncpp-alpine", "file": "bin/dyncpp-alpine", "args": [], "rootfs": "rootfs/alpine-cxx"},
+  {"name": "cgo-alpine", "file": "bin/cgo-alpine", "args": [], "rootfs": "rootfs/alpine"},
+  {"name": "cgosqlite-alpine", "file": "bin/cgosqlite-alpine", "args": [], "rootfs": "rootfs/alpine"},
+  {"name": "dyn-debian", "file": "bin/dyn-debian", "args": [], "rootfs": "rootfs/debian"},
+  {"name": "dyncpp-debian", "file": "bin/dyncpp-debian", "args": [], "rootfs": "rootfs/debian-cxx"},
+  {"name": "cgo-debian", "file": "bin/cgo-debian", "args": [], "rootfs": "rootfs/debian"},
+  {"name": "cgosqlite-debian", "file": "bin/cgosqlite-debian", "args": [], "rootfs": "rootfs/debian"}
 ]
