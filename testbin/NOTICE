@@ -1,11 +1,12 @@
 The programs in bin/ are test programs for bacon. They are not meant for any
 other use.
 
-hello, bench, exc, alt, micro and rust are built from the sources in
-https://github.com/shibukawa/bacon-contrib/tree/main/testbin/src, written for
-bacon, Apache License 2.0 (LICENSE.txt). The data files in data/ are too.
+hello, bench, exc, alt, micro, rust, dyn, dyncpp, cgo and cgosqlite are
+built from the sources in
+https://github.com/shibukawa/bacon-contrib/tree/main/testbin/src, written
+for bacon, Apache License 2.0 (LICENSE.txt). The data files in data/ are too.
 
-They are linked statically with their C library and the runtime of their
+The static ones are linked with their C library and the runtime of their
 compiler:
 
 - the programs whose names have -musl: musl (MIT license,
@@ -32,3 +33,20 @@ busybox-musl is built from BusyBox (https://busybox.net), GPL 2
 (busybox-LICENSE.txt), unchanged, with its default configuration but static
 and without tc. Its source and the configuration are in
 testbin-<version>-sources.tar.gz of the same release.
+
+The programs whose names end in -alpine and -debian are linked dynamically.
+rootfs/ has the loaders and libraries that they run with, copied unchanged
+from Go's images (golang) for Alpine Linux and for Debian:
+
+- rootfs/alpine*: musl (MIT license, musl-copyright.txt), and in
+  rootfs/alpine-cxx libstdc++ and libgcc_s of GCC as Alpine builds it (GPL 3
+  with the GCC Runtime Library Exception, gcc-runtime-copyright.txt)
+- rootfs/debian*: the GNU C Library (LGPL 2.1 or later,
+  glibc-copyright.txt), and in rootfs/debian-cxx libstdc++ and libgcc_s of
+  Debian's GCC 14
+- their sources are in testbin-<version>-sources.tar.gz of the same release
+
+cgo and cgosqlite have the runtime and standard library of Go in them (BSD
+license, go/LICENSE). cgosqlite also has github.com/mattn/go-sqlite3 (MIT
+license, go-sqlite3/LICENSE), which has the SQLite amalgamation in it (public
+domain).
