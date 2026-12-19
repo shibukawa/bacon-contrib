@@ -19,7 +19,7 @@ compiler:
   the programs are in testbin/src; with the build scripts, they can be
   linked again with another build of the library
 - rust-musl: the standard library of Rust (MIT license or Apache License
-  2.0, rust-*.txt) and the musl that comes with it
+  2.0, rust/) and the musl that comes with it
 
 lua-musl and lua-musl-pie are built from Lua (https://www.lua.org), MIT
 license (lua-COPYRIGHT.txt), unchanged.

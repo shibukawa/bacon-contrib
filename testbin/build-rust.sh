@@ -17,10 +17,10 @@ RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static --remap-path
 	cargo build -q --release --locked --offline --target $target --target-dir /w/rust-target
 cp /w/rust-target/$target/release/testbin-rust /out/rust-musl
 
-mkdir -p /out/licenses
-sysroot=$(rustc --print sysroot)
-for f in COPYRIGHT LICENSE-APACHE LICENSE-MIT; do
-	p=$(find "$sysroot/share/doc" -name "$f*" | head -1)
-	[ -n "$p" ] || { echo "no $f in $sysroot/share/doc" >&2; exit 1; }
-	cp "$p" "/out/licenses/rust-$f.txt"
-done
+# The notices of the standard library (with the license texts they name),
+# not those of the whole toolchain.
+mkdir -p /out/licenses/rust
+doc=$(rustc --print sysroot)/share/doc/rust
+cp "$doc/COPYRIGHT-library.html" /out/licenses/rust/
+cp -r "$doc/licenses" /out/licenses/rust/
+ls /out/licenses/rust/licenses/Apache-2.0.txt /out/licenses/rust/licenses/MIT.txt >/dev/null
