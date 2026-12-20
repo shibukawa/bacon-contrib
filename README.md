@@ -7,6 +7,7 @@ bacon's repository nor its users need the tools to build them.
 |---|---|---|
 | [virglrenderer](virglrenderer/) | Vulkan for Linux containers on the host's GPU | Windows x64, arm64; macOS arm64 |
 | [docker](docker/) | The `docker` command with compose and buildx, set up for `bacon serve` and called `bacon-docker` | Windows x64, arm64; macOS arm64; Linux x64, arm64 |
+| [macos](macos/) | bacon's own C for macOS: `bacon-stub`, which runs guest code without Hypervisor.framework, and the Core Audio library | macOS arm64 |
 | [testbin](testbin/) | Test programs for bacon's tests in C, C++, Rust and Go, and Lua, SQLite and BusyBox, with what they print on Linux | Linux arm64 |
 
 ## Downloading and verifying
