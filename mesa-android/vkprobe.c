@@ -100,6 +100,41 @@ int main(void) {
 	fflush(stdout);
 	if (r < 0 || !dev)
 		return 1;
+	// As ANGLE makes it: every extension the device has, and the features
+	// that it reports, given back (VkPhysicalDeviceFeatures2 and the 1.1
+	// and 1.2 structs).
+	{
+		VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+		VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+			.pNext = props.apiVersion >= VK_API_VERSION_1_2 ? &f12 : NULL};
+		VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
+		vkGetPhysicalDeviceFeatures2(pd, &f2);
+		const char **all = calloc(nd, sizeof *all);
+		for (uint32_t i = 0; i < nd; i++)
+			all[i] = de[i].extensionName;
+		VkDeviceCreateInfo full = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1,
+			.pQueueCreateInfos = &qci, .enabledExtensionCount = nd, .ppEnabledExtensionNames = all};
+		VkDevice d2 = VK_NULL_HANDLE;
+		VkResult r2 = vkCreateDevice(pd, &full, NULL, &d2);
+		printf("%-40s %d (device %p, with all %u extensions and the features)\n", "vkCreateDevice as ANGLE", r2, (void *)d2, nd);
+		fflush(stdout);
+		if (r2 != VK_SUCCESS) {
+			// Which extension: one at a time.
+			for (uint32_t i = 0; i < nd; i++) {
+				VkDeviceCreateInfo one = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1,
+					.pQueueCreateInfos = &qci, .enabledExtensionCount = 1, .ppEnabledExtensionNames = &all[i]};
+				VkDevice d3 = VK_NULL_HANDLE;
+				VkResult r3 = vkCreateDevice(pd, &one, NULL, &d3);
+				if (r3 != VK_SUCCESS || !d3)
+					printf("  with only %s: %d (device %p)\n", all[i], r3, (void *)d3);
+				else
+					vkDestroyDevice(d3, NULL);
+			}
+			fflush(stdout);
+		} else if (d2) {
+			vkDestroyDevice(d2, NULL);
+		}
+	}
 	VkBufferCreateInfo bci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 65536,
 		.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT};
 	VkBuffer buf;
@@ -107,8 +142,11 @@ int main(void) {
 	VkMemoryRequirements mr;
 	vkGetBufferMemoryRequirements(dev, buf, &mr);
 	printf("  buffer needs %llu bytes, types %#x\n", (unsigned long long)mr.size, mr.memoryTypeBits);
+	fflush(stdout);
 	vkDestroyBuffer(dev, buf, NULL);
 	vkDestroyDevice(dev, NULL);
+	printf("destroying the instance\n");
+	fflush(stdout);
 	vkDestroyInstance(inst, NULL);
 	printf("done\n");
 	return 0;
