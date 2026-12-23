@@ -84,6 +84,9 @@ out=$root/dist/$name
 rm -rf "$out" "$out.tar.gz"
 mkdir -p "$out/hw"
 cp "$work/out/src/virtio/vulkan/libvulkan_virtio.so" "$out/hw/vulkan.virtio.so"
+# vkprobe, which tells what a Vulkan program on Android sees of the driver.
+mkdir -p "$out/bin"
+"$bin/aarch64-linux-android$sdk-clang" -O1 -Wall -o "$out/bin/vkprobe" "$here/vkprobe.c" -lvulkan
 cp "$src/docs/license.rst" "$out/LICENSE-mesa.rst"
 cp "$here/source.json" "$out/"
 "$bin/llvm-readelf" -d "$out/hw/vulkan.virtio.so" | grep -E 'NEEDED|SONAME'
