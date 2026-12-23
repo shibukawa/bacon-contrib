@@ -7,10 +7,9 @@ SurfaceFlinger aborts on the first video frame. minigbm's handle
 (cros_gralloc_handle) carries the format, modifier, planes, strides and
 offsets itself; the fallback now reads them when the handle has
 minigbm's magic.
-
---- a/src/util/u_gralloc/u_gralloc_fallback.c	2026-12-24 07:08:48
-+++ b/src/util/u_gralloc/u_gralloc_fallback.c	2026-12-24 07:08:48
-@@ -97,6 +97,58 @@
+--- a/src/util/u_gralloc/u_gralloc_fallback.c	2026-12-24 07:23:56
++++ b/src/util/u_gralloc/u_gralloc_fallback.c	2026-12-24 07:23:56
+@@ -97,6 +97,63 @@
     return 0;
  }
  
@@ -48,11 +47,16 @@ minigbm's magic.
 +                        struct u_gralloc_buffer_basic_info *out)
 +{
 +   const size_t ints = (sizeof(struct minigbm_handle) - sizeof(native_handle_t)) / sizeof(int);
-+   if (handle->numFds < 1 || (size_t)(handle->numFds + handle->numInts) < ints)
++   if (handle->numFds < 1 || (size_t)(handle->numFds + handle->numInts) < ints) {
++      mesa_logw("not a minigbm handle: %d fds, %d ints (want %zu in all)", handle->numFds,
++                handle->numInts, ints);
 +      return false;
++   }
 +   const struct minigbm_handle *h = (const struct minigbm_handle *)handle;
-+   if (h->magic != MINIGBM_HANDLE_MAGIC || h->num_planes < 1 || h->num_planes > 4)
++   if (h->magic != MINIGBM_HANDLE_MAGIC || h->num_planes < 1 || h->num_planes > 4) {
++      mesa_logw("not a minigbm handle: magic %#x, %u planes", h->magic, h->num_planes);
 +      return false;
++   }
 +
 +   out->drm_fourcc = h->format;
 +   out->modifier = h->format_modifier;
@@ -69,7 +73,7 @@ minigbm's magic.
  static int
  fallback_gralloc_get_buffer_info(struct u_gralloc *gralloc,
                                   struct u_gralloc_buffer_handle *hnd,
-@@ -109,6 +161,9 @@
+@@ -109,6 +166,9 @@
     if (hnd->handle->numFds == 0)
        return -EINVAL;
  
