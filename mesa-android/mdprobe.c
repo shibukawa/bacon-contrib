@@ -7,6 +7,7 @@
 #include <media/NdkMediaExtractor.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -62,6 +63,10 @@ int main(int argc, char **argv) {
 				if (!frames) {
 					size_t cap; uint8_t *buf = AMediaCodec_getOutputBuffer(c, ob, &cap);
 					for (int i = 0; i < info.size && i < 1 << 20; i++) sum += buf[info.offset + i];
+					// MDPROBE_DUMP=FILE: the first picture's bytes, as the decoder gave them.
+					const char *dump = getenv("MDPROBE_DUMP");
+					FILE *f = dump ? fopen(dump, "wb") : NULL;
+					if (f) { fwrite(buf + info.offset, 1, info.size, f); fclose(f); }
 				}
 				frames++;
 			}
