@@ -100,6 +100,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           sha256sum -- *.tar.gz | tee SHA256SUMS
-          # The files go into a draft first: a published release is immutable.
-          gh release create "$TAG" --target "$SHA" --draft --title "$TAG" --notes "Mesa's Venus Vulkan driver for Android on arm64 (hw/vulkan.virtio.so), for bacon's Android images. Built from $SHA. Verify with \`gh attestation verify FILE -R $GH_REPO\`." -- *.tar.gz SHA256SUMS
+          # The files go into a draft first: a published release is immutable. Not
+          # "Latest": that is the releases of the other directories too.
+          gh release create "$TAG" --target "$SHA" --draft --latest=false --title "$TAG" --notes "Mesa's Venus Vulkan driver for Android on arm64 (hw/vulkan.virtio.so), for bacon's Android images. Built from $SHA. Verify with \`gh attestation verify FILE -R $GH_REPO\`." -- *.tar.gz SHA256SUMS
           gh release edit "$TAG" --draft=false
