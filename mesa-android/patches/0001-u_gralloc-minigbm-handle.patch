@@ -7,9 +7,9 @@ SurfaceFlinger aborts on the first video frame. minigbm's handle
 (cros_gralloc_handle) carries the format, modifier, planes, strides and
 offsets itself; the fallback now reads them when the handle has
 minigbm's magic.
---- a/src/util/u_gralloc/u_gralloc_fallback.c	2026-12-24 07:23:56
-+++ b/src/util/u_gralloc/u_gralloc_fallback.c	2026-12-24 07:23:56
-@@ -97,6 +97,63 @@
+--- a/src/util/u_gralloc/u_gralloc_fallback.c	2026-12-24 07:27:33
++++ b/src/util/u_gralloc/u_gralloc_fallback.c	2026-12-24 07:27:33
+@@ -97,6 +97,77 @@
     return 0;
  }
  
@@ -53,15 +53,29 @@ minigbm's magic.
 +      return false;
 +   }
 +   const struct minigbm_handle *h = (const struct minigbm_handle *)handle;
-+   if (h->magic != MINIGBM_HANDLE_MAGIC || h->num_planes < 1 || h->num_planes > 4) {
-+      mesa_logw("not a minigbm handle: magic %#x, %u planes", h->magic, h->num_planes);
++   if (h->magic != MINIGBM_HANDLE_MAGIC) {
++      mesa_logw("not a minigbm handle: magic %#x", h->magic);
++      return false;
++   }
++   /* What follows the magic differs between versions of minigbm (Android
++    * 14's Cuttlefish has num_planes elsewhere): the planes are those with
++    * a stride, which every version has before the magic.
++    */
++   uint32_t planes = h->num_planes;
++   if (planes < 1 || planes > 4) {
++      planes = 0;
++      while (planes < 4 && h->strides[planes] != 0)
++         planes++;
++   }
++   if (planes < 1) {
++      mesa_logw("minigbm handle without planes");
 +      return false;
 +   }
 +
 +   out->drm_fourcc = h->format;
 +   out->modifier = h->format_modifier;
-+   out->num_planes = h->num_planes;
-+   for (uint32_t i = 0; i < h->num_planes; i++) {
++   out->num_planes = planes;
++   for (uint32_t i = 0; i < planes; i++) {
 +      /* One descriptor per plane; all are of the same buffer. */
 +      out->fds[i] = i < (uint32_t)handle->numFds ? h->fds[i] : h->fds[0];
 +      out->strides[i] = h->strides[i];
@@ -73,7 +87,7 @@ minigbm's magic.
  static int
  fallback_gralloc_get_buffer_info(struct u_gralloc *gralloc,
                                   struct u_gralloc_buffer_handle *hnd,
-@@ -109,6 +166,9 @@
+@@ -109,6 +180,9 @@
     if (hnd->handle->numFds == 0)
        return -EINVAL;
  
