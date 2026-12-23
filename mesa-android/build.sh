@@ -88,7 +88,7 @@ cp "$work/out/src/virtio/vulkan/libvulkan_virtio.so" "$out/hw/vulkan.virtio.so"
 mkdir -p "$out/bin"
 "$bin/aarch64-linux-android$sdk-clang" -O1 -Wall -o "$out/bin/vkprobe" "$here/vkprobe.c" -lvulkan
 # mdprobe, which decodes a video with the decoder Android picks.
-"$bin/aarch64-linux-android$sdk-clang" -O1 -Wall -o "$out/bin/mdprobe" "$here/mdprobe.c" -lmediandk
+"$bin/aarch64-linux-android$sdk-clang" -O1 -Wall -o "$out/bin/mdprobe" "$here/mdprobe.c" -lmediandk -landroid
 cp "$src/docs/license.rst" "$out/LICENSE-mesa.rst"
 cp "$here/source.json" "$out/"
 "$bin/llvm-readelf" -d "$out/hw/vulkan.virtio.so" | grep -E 'NEEDED|SONAME'
