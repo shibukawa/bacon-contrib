@@ -21,7 +21,15 @@ install. Load it at run time; loading fails on a machine without Vulkan.
 ## macOS
 
 `lib/libvirglrenderer.1.dylib` and `libexec/virgl_render_server`, also with only
-Venus and without patches, for Apple silicon and macOS 13 or later. The render
+Venus, for Apple silicon and macOS 13 or later. The patches of `patches/macos`
+(this repository, Apache-2.0) are for Android guests, whose buffers MoltenVK
+cannot share as Linux's dma-bufs:
+
+| Patch | What |
+|---|---|
+| `0001-emulate-dma-buf.patch` | dma-buf import, DRM format modifiers (linear) and the foreign queue family, emulated with host memory: what Venus needs for Android's window buffers |
+| `0002-one-queue-family.patch` | one queue family for the guest, not MoltenVK's four alike: ANGLE makes its device at once only with one |
+| `0003-padded-rows.patch` | images whose rows are longer than MoltenVK's (gralloc pads them to 64 pixels), through a Metal texture over the buffer's memory | The render
 server runs Vulkan on MoltenVK, which is included as `lib/libvulkan.dylib`, the
 name by which the server looks for Vulkan: nothing else has to be installed.
 
