@@ -1,4 +1,4 @@
-// mdprobe FILE [MIME]: decodes the video of FILE with the decoder Android
+// mdprobe FILE [MIME|CODEC]: decodes the video of FILE with the decoder Android
 // picks for its type (or MIME), to byte buffers, and tells which decoder
 // it was, how many pictures came out, how long it took and a checksum of
 // the first picture's luma. For bacon's Android images, where the
@@ -19,7 +19,7 @@ static double now(void) {
 }
 
 int main(int argc, char **argv) {
-	if (argc < 2) { fprintf(stderr, "usage: mdprobe FILE [MIME]\n"); return 2; }
+	if (argc < 2) { fprintf(stderr, "usage: mdprobe FILE [MIME|CODEC]\n"); return 2; }
 	int fd = open(argv[1], O_RDONLY);
 	struct stat st;
 	if (fd < 0 || fstat(fd, &st)) { perror(argv[1]); return 1; }
@@ -34,7 +34,9 @@ int main(int argc, char **argv) {
 	}
 	if (track < 0) { fprintf(stderr, "no video track\n"); return 1; }
 	AMediaExtractor_selectTrack(ex, track);
-	AMediaCodec *c = AMediaCodec_createDecoderByType(argc > 2 ? argv[2] : mime);
+	// A second argument names the codec (c2.goldfish.h264.decoder) or the type.
+	AMediaCodec *c = argc > 2 && !strncmp(argv[2], "c2.", 3) ? AMediaCodec_createCodecByName(argv[2])
+		: AMediaCodec_createDecoderByType(argc > 2 ? argv[2] : mime);
 	if (!c) { fprintf(stderr, "no decoder for %s\n", mime); return 1; }
 	char *name = NULL;
 	AMediaCodec_getName(c, &name);
