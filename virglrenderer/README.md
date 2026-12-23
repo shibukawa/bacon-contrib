@@ -31,6 +31,7 @@ cannot share as Linux's dma-bufs:
 | `0002-one-queue-family.patch` | one queue family for the guest, not MoltenVK's four alike: ANGLE makes its device at once only with one |
 | `0003-padded-rows.patch` | images whose rows are longer than MoltenVK's (gralloc pads them to 64 pixels), through a Metal texture over the buffer's memory | The render
 | `0004-two-plane-yuv.patch` | two-plane YUV images (NV12, Android's video frames) from gralloc, through one Metal texture per plane over the buffer's memory |
+| `0005-vertex-input-types.patch` | vertex formats of the numeric type the vertex shader reads (Metal fails pipelines whose attribute formats do not match, as ANGLE gives them to disabled attributes) |
 server runs Vulkan on MoltenVK, which is included as `lib/libvulkan.dylib`, the
 name by which the server looks for Vulkan: nothing else has to be installed.
 
