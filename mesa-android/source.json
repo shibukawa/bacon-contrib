@@ -1,0 +1,11 @@
+{
+  "version": "26.3.3",
+  "repository": "https://gitlab.freedesktop.org/mesa/mesa.git",
+  "commit": "fdf425f62482414d8de33b623f2519819b5cb6a0",
+  "sdk": 34,
+  "ndk": {
+    "url": "https://dl.google.com/android/repository/android-ndk-r30-linux.zip",
+    "sha1": "5107f898313790e449e87eee2183d9a20602dee9",
+    "directory": "android-ndk-r30"
+  }
+}
