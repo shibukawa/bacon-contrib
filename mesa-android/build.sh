@@ -47,6 +47,12 @@ git init -q "$src"
 git -C "$src" fetch -q --depth 1 "$(json repository)" "$(json commit)"
 git -C "$src" -c advice.detachedHead=false checkout -q FETCH_HEAD
 echo "  $(json repository) $(json commit)"
+# Applied in order of name; one that does not apply stops the build.
+for p in "$here"/patches/*.patch; do
+	[ -e "$p" ] || continue
+	echo "  $(basename "$p")"
+	git -C "$src" apply "$p"
+done
 echo "::endgroup::"
 
 cat > "$work/cross.ini" <<INI
