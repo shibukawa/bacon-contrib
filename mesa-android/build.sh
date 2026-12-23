@@ -70,13 +70,12 @@ echo "::group::Build"
 # libdrm comes from Mesa's wrap, which pins its hash, and is linked in:
 # the vendor's own libdrm.so stays the vendor's.
 meson setup "$work/out" "$src" --cross-file "$work/cross.ini" --buildtype release --strip \
-	--prefix /vendor --libdir lib64 --force-fallback-for=libdrm \
+	--prefix /vendor --libdir lib64 --force-fallback-for=libdrm -Dallow-fallback-for=libdrm \
 	-Dplatforms=android -Dplatform-sdk-version="$sdk" -Dandroid-stub=true \
 	-Dandroid-libbacktrace=disabled -Dandroid-libperfetto=disabled \
 	-Dvulkan-drivers=virtio -Dgallium-drivers= -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
 	-Dopengl=false -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dxmlconfig=disabled -Dzstd=disabled \
-	-Dlibdrm:intel=disabled -Dlibdrm:radeon=disabled -Dlibdrm:amdgpu=disabled -Dlibdrm:nouveau=disabled \
-	-Dlibdrm:vmwgfx=disabled -Dlibdrm:tests=false -Dlibdrm:default_library=static
+	-Dlibdrm:default_library=static
 meson compile -C "$work/out"
 echo "::endgroup::"
 
