@@ -17,7 +17,7 @@
 namespace android {
 
 // How many frames VideoToolbox may hold.
-constexpr uint32_t kInputDelay = 16;
+constexpr uint32_t kPipelineDelay = 16;
 
 class C2BaconEnc::IntfImpl : public SimpleInterface<void>::BaseParams {
   public:
@@ -34,10 +34,11 @@ class C2BaconEnc::IntfImpl : public SimpleInterface<void>::BaseParams {
                              .withConstValue(new C2StreamUsageTuning::input(0u, (uint64_t)C2MemoryUsage::CPU_READ))
                              .build());
 
-        // The frames that the host holds before their packets come out: the
-        // framework keeps no more works than this (and a few) in flight.
-        addParameter(DefineParam(mActualInputDelay, C2_PARAMKEY_INPUT_DELAY)
-                             .withConstValue(new C2PortActualDelayTuning::input(kInputDelay))
+        // The frames that the host holds before their packets come out,
+        // their inputs given back: the framework keeps no more such works
+        // than this (and a few) in flight.
+        addParameter(DefineParam(mActualPipelineDelay, C2_PARAMKEY_PIPELINE_DELAY)
+                             .withConstValue(new C2ActualPipelineDelayTuning(kPipelineDelay))
                              .build());
 
         addParameter(DefineParam(mAttrib, C2_PARAMKEY_COMPONENT_ATTRIBUTES)
@@ -508,7 +509,7 @@ void C2BaconEnc::process(const std::unique_ptr<C2Work>& work, const std::shared_
         mIndexOf[ts] = work->input.ordinal.frameIndex.peeku();
         if (mIndexOf.size() > mMostHeld) {
             mMostHeld = mIndexOf.size();
-            if (mMostHeld > kInputDelay) ALOGW("the host holds %zu frames, more than %u", mMostHeld, kInputDelay);
+            if (mMostHeld > kPipelineDelay) ALOGW("the host holds %zu frames, more than %u", mMostHeld, kPipelineDelay);
             else ALOGV("the host holds %zu frames", mMostHeld);
         }
         if (!mHost.encode(size, format, ts, key)) {

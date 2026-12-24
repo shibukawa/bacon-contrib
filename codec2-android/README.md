@@ -18,10 +18,11 @@ emulator has no AV1 decoder and no hardware encoders, and the host has no
 VP9 decoder nor AV1 encoder.
 
 The encoders take frames from a Surface (RGBA, as screenrecord and the
-camera's apps send them) or from byte buffers (YUV 4:2:0). They declare an
-input delay of 16 frames: VideoToolbox holds a few frames before their
-packets come out, and the framework keeps no more works in flight than the
-delays say. `tools/encprobe.c` encodes a moving picture from byte buffers
+camera's apps send them) or from byte buffers (YUV 4:2:0). A frame's input
+buffer goes back to the client once the host has it; VideoToolbox holds
+several frames before their packets come out, so the encoders declare a
+pipeline delay of 16: the framework keeps no more works whose inputs are
+back than the pipeline and output delays (and 4) say. `tools/encprobe.c` encodes a moving picture from byte buffers
 in the guest, to check them:
 
     $NDK/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android29-clang -O2 -o encprobe tools/encprobe.c -lmediandk

@@ -53,10 +53,13 @@ int main(int argc, char** argv) {
     if ((st = AMediaCodec_start(c)) != AMEDIA_OK) return fprintf(stderr, "start: %d\n", st), 1;
     int sent = 0, got = 0, keys = 0, eos = 0;
     size_t bytes = 0;
+    int idle = 0;
     while (!eos) {
+        if (++idle == 300) fprintf(stderr, "stalled: %d frames sent, %d out\n", sent, got);
         if (sent <= frames) {
             ssize_t in = AMediaCodec_dequeueInputBuffer(c, 10000);
             if (in >= 0) {
+                idle = 0;
                 if (sent == frames) {
                     AMediaCodec_queueInputBuffer(c, in, 0, 0, sent * 33333LL, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
                 } else {
@@ -82,6 +85,7 @@ int main(int argc, char** argv) {
         AMediaCodecBufferInfo info;
         ssize_t o = AMediaCodec_dequeueOutputBuffer(c, &info, 10000);
         if (o >= 0) {
+            idle = 0;
             size_t sz;
             uint8_t* b = AMediaCodec_getOutputBuffer(c, o, &sz);
             fwrite(b + info.offset, 1, info.size, out);
