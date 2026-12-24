@@ -1,21 +1,28 @@
 #!/bin/sh
-# Builds Mesa's Venus Vulkan driver (virtio) for Android on arm64, against
+# Builds Mesa's Venus Vulkan driver (virtio) for Android on arm64 or x86_64, against
 # Mesa's stubs of the Android libraries (android-stub), so that no Android
 # tree is needed: the driver of bacon's Android images, which runs Vulkan
 # on the host's GPU through bacon's render node (virglrenderer).
 #
 # Needs: Linux on x86-64 (the NDK's toolchain), Python 3, curl, unzip.
 #
-#   mesa-android/build.sh [PACKAGE_VERSION]
+#   mesa-android/build.sh [PACKAGE_VERSION [ARCH]]
 #
-# Writes dist/mesa-android-<package version>-arm64/ and a tar.gz of it,
+# ARCH is arm64 (the default) or x86_64. Writes
+# dist/mesa-android-<package version>-<arch>/ and a tar.gz of it,
 # with hw/vulkan.virtio.so, the name by which Android loads it
 # (ro.hardware.vulkan=virtio).
 set -eu
 version=${1:-dev}
+arch=${2:-arm64}
+case $arch in
+arm64) triple=aarch64-linux-android cpu_family=aarch64 cpu=armv8 ;;
+x86_64) triple=x86_64-linux-android cpu_family=x86_64 cpu=x86_64 ;;
+*) echo "ARCH is arm64 or x86_64, not $arch" >&2; exit 2 ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
-work=$root/build/mesa-android
+work=$root/build/mesa-android-$arch
 src=$work/src
 [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ] || { echo "this builds on Linux on x86-64" >&2; exit 1; }
 
@@ -58,8 +65,8 @@ echo "::endgroup::"
 cat > "$work/cross.ini" <<INI
 [binaries]
 ar = '$bin/llvm-ar'
-c = '$bin/aarch64-linux-android$sdk-clang'
-cpp = ['$bin/aarch64-linux-android$sdk-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+c = '$bin/$triple$sdk-clang'
+cpp = ['$bin/$triple$sdk-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
 c_ld = 'lld'
 cpp_ld = 'lld'
 strip = '$bin/llvm-strip'
@@ -67,8 +74,8 @@ pkg-config = ['false']
 
 [host_machine]
 system = 'android'
-cpu_family = 'aarch64'
-cpu = 'armv8'
+cpu_family = '$cpu_family'
+cpu = '$cpu'
 endian = 'little'
 INI
 
@@ -85,16 +92,16 @@ meson setup "$work/out" "$src" --cross-file "$work/cross.ini" --buildtype releas
 meson compile -C "$work/out"
 echo "::endgroup::"
 
-name=mesa-android-$version-arm64
+name=mesa-android-$version-$arch
 out=$root/dist/$name
 rm -rf "$out" "$out.tar.gz"
 mkdir -p "$out/hw"
 cp "$work/out/src/virtio/vulkan/libvulkan_virtio.so" "$out/hw/vulkan.virtio.so"
 # vkprobe, which tells what a Vulkan program on Android sees of the driver.
 mkdir -p "$out/bin"
-"$bin/aarch64-linux-android$sdk-clang" -O1 -Wall -o "$out/bin/vkprobe" "$here/vkprobe.c" -lvulkan
+"$bin/$triple$sdk-clang" -O1 -Wall -o "$out/bin/vkprobe" "$here/vkprobe.c" -lvulkan
 # mdprobe, which decodes a video with the decoder Android picks.
-"$bin/aarch64-linux-android$sdk-clang" -O1 -Wall -o "$out/bin/mdprobe" "$here/mdprobe.c" -lmediandk -landroid
+"$bin/$triple$sdk-clang" -O1 -Wall -o "$out/bin/mdprobe" "$here/mdprobe.c" -lmediandk -landroid
 cp "$src/docs/license.rst" "$out/LICENSE-mesa.rst"
 cp "$here/source.json" "$out/"
 "$bin/llvm-readelf" -d "$out/hw/vulkan.virtio.so" | grep -E 'NEEDED|SONAME'

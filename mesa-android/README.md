@@ -1,6 +1,7 @@
 # Mesa's Venus driver for Android
 
-`hw/vulkan.virtio.so`: Mesa's Venus Vulkan driver for Android on arm64, for
+`hw/vulkan.virtio.so`: Mesa's Venus Vulkan driver for Android on arm64 and
+x86_64 (a tar.gz for each), for
 the Android images of bacon (`ro.hardware.vulkan=virtio`). It sends Vulkan
 to bacon's render node, where virglrenderer runs it on the host's GPU
 (MoltenVK on macOS). ANGLE draws OpenGL ES with it.
