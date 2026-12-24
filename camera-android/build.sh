@@ -85,7 +85,7 @@ inc="-isystem $A/external/libcxx/include
 	-I$A/system/core/libsync/include -I$A/system/libbase/include -I$A/system/logging/liblog/include
 	-I$A/hardware/libhardware/include
 	-I$A/external/libexif -I$A/external/libjpeg-turbo -I$A/external/libyuv/files/include -I$A/external/tinyxml2"
-srcs="$here/src/external-service.cpp $cam/provider/default/ExternalCameraProvider.cpp
+srcs="$here/src/external-service.cpp $here/src/ExternalCameraProvider.cpp
 	$(ls "$cam"/device/default/*.cpp "$cam"/common/default/*.cpp)
 	$A/hardware/interfaces/common/support/NativeHandle.cpp
 	$(find "$A/gen/aidl/src" -name '*.cpp' | sort)"
