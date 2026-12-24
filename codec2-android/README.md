@@ -2,15 +2,30 @@
 
 bacon's Codec2 HAL for Android 14 (arm64): `android.hardware.media.c2@1.2-service-bacon`,
 registered as `IComponentStore/default1` (the framework takes `default[0-9]*`),
-with decoders whose pictures bacon decodes on the host's hardware
-(VideoToolbox on macOS, through hwmediacodec):
+with codecs that bacon runs on the host's hardware (VideoToolbox on macOS,
+through hwmediacodec), reached through `/dev/goldfish_address_space`:
 
 | Component | Type |
 |---|---|
 | `c2.bacon.av1.decoder` | `video/av01` (AV1 Main) |
+| `c2.bacon.avc.decoder` | `video/avc` |
+| `c2.bacon.hevc.decoder` | `video/hevc` (Main) |
+| `c2.bacon.avc.encoder` | `video/avc` (Baseline, Main, High) |
+| `c2.bacon.hevc.encoder` | `video/hevc` (Main) |
 
 It is bacon's own HAL, not a change of the emulator's or Cuttlefish's: the
-emulator has no AV1 decoder, and the host has none for VP9.
+emulator has no AV1 decoder and no hardware encoders, and the host has no
+VP9 decoder nor AV1 encoder.
+
+The encoders take frames from a Surface (RGBA, as screenrecord and the
+camera's apps send them) or from byte buffers (YUV 4:2:0). They declare an
+input delay of 16 frames: VideoToolbox holds a few frames before their
+packets come out, and the framework keeps no more works in flight than the
+delays say. `tools/encprobe.c` encodes a moving picture from byte buffers
+in the guest, to check them:
+
+    $NDK/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android29-clang -O2 -o encprobe tools/encprobe.c -lmediandk
+    encprobe c2.bacon.hevc.encoder video/hevc 1280 720 120 /data/local/tmp/out.h265 i420
 
     codec2-android/build.sh [VERSION]    # dist/codec2-android-VERSION-arm64.tar.gz
 

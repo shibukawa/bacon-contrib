@@ -90,7 +90,7 @@ $cc -fuse-ld=lld -nostdlib++ -pie -o "$work/$svc" "$work"/obj/*.o -L"$work/stubs
 	-l:libc++.so -l:libcodec2.so -l:libcodec2_vndk.so -l:libcodec2_hidl@1.0.so -l:libcodec2_hidl@1.1.so \
 	-l:libcodec2_hidl@1.2.so -l:libhidlbase.so -l:libutils.so -l:libcutils.so -l:libbase.so \
 	-l:libstagefright_foundation.so -l:libsfplugin_ccodec_utils.so -l:android.hardware.media.c2@1.0.so \
-	-l:android.hardware.media.c2@1.1.so -l:android.hardware.media.c2@1.2.so -llog -Wl,--no-undefined
+	-l:android.hardware.media.c2@1.1.so -l:android.hardware.media.c2@1.2.so -llog -lm -Wl,--no-undefined
 "$bin/llvm-strip" "$work/$svc"
 echo "::endgroup::"
 

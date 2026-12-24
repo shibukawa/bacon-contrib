@@ -16,9 +16,11 @@
 #include <util/C2InterfaceHelper.h>
 
 #include <map>
+#include <string.h>
 #include <memory>
 
 #include "C2BaconDec.h"
+#include "C2BaconEnc.h"
 
 namespace {
 
@@ -31,6 +33,8 @@ class Store : public C2ComponentStore {
         add(CreateBaconDecFactory(AvcDecoderSpec(), mReflector));
         add(CreateBaconDecFactory(HevcDecoderSpec(), mReflector));
         add(CreateBaconDecFactory(Av1DecoderSpec(), mReflector));
+        add(CreateBaconEncFactory(AvcEncoderSpec(), mReflector));
+        add(CreateBaconEncFactory(HevcEncoderSpec(), mReflector));
     }
 
     C2String getName() const override { return "bacon"; }
@@ -100,24 +104,68 @@ class Store : public C2ComponentStore {
         C2ComponentDomainSetting domain;
         C2ComponentKindSetting kind;
         std::vector<std::unique_ptr<C2Param>> heap;
-        intf->query_vb({&domain, &kind}, {C2PortMediaTypeSetting::input::PARAM_TYPE}, C2_MAY_BLOCK, &heap);
+        // A decoder's media type is that of its input, an encoder's that of
+        // its output.
+        intf->query_vb({&domain, &kind}, {C2PortMediaTypeSetting::input::PARAM_TYPE, C2PortMediaTypeSetting::output::PARAM_TYPE},
+                       C2_MAY_BLOCK, &heap);
         traits->domain = domain.value;
         traits->kind = kind.value;
         traits->rank = 0x100;  // before the software ones (0x200)
         traits->owner = "bacon";
-        if (!heap.empty()) {
-            traits->mediaType = static_cast<C2PortMediaTypeSetting::input*>(heap[0].get())->m.value;
+        for (auto& p : heap) {
+            const bool in = p->index() == C2PortMediaTypeSetting::input::PARAM_TYPE;
+            if (in == (kind.value == C2Component::KIND_DECODER)) {
+                traits->mediaType = static_cast<C2PortMediaTypeSetting*>(p.get())->m.value;
+            }
         }
         ALOGI("component %s (%s)", traits->name.c_str(), traits->mediaType.c_str());
         mFactories[traits->name] = Entry{std::unique_ptr<C2ComponentFactory>(f), traits};
     }
 
-    // The store's own parameters: none of note.
+    // The store's own parameters: the heaps of linear blocks (an encoder's
+    // output), which the platform's allocators map usages to by them, as
+    // AOSP's sample store has them (the system heap).
     class Interface : public C2InterfaceHelper {
       public:
         explicit Interface(const std::shared_ptr<C2ReflectorHelper>& helper) : C2InterfaceHelper(helper) {
             setDerivedInstance(this);
+            addParameter(DefineParam(mIonUsageInfo, "ion-usage")
+                                 .withDefault(new C2StoreIonUsageInfo())
+                                 .withFields({C2F(mIonUsageInfo, usage)
+                                                      .flags({C2MemoryUsage::CPU_READ | C2MemoryUsage::CPU_WRITE}),
+                                              C2F(mIonUsageInfo, capacity).inRange(0, UINT32_MAX, 1024),
+                                              C2F(mIonUsageInfo, heapMask).any(),
+                                              C2F(mIonUsageInfo, allocFlags).flags({}),
+                                              C2F(mIonUsageInfo, minAlignment).equalTo(0)})
+                                 .withSetter(SetIonUsage)
+                                 .build());
+            addParameter(DefineParam(mDmaBufUsageInfo, "dmabuf-usage")
+                                 .withDefault(C2StoreDmaBufUsageInfo::AllocShared(64, 0, 0))
+                                 .withFields({C2F(mDmaBufUsageInfo, m.usage)
+                                                      .flags({C2MemoryUsage::CPU_READ | C2MemoryUsage::CPU_WRITE}),
+                                              C2F(mDmaBufUsageInfo, m.capacity).inRange(0, UINT32_MAX, 1024),
+                                              C2F(mDmaBufUsageInfo, m.heapName).any(),
+                                              C2F(mDmaBufUsageInfo, m.allocFlags).flags({})})
+                                 .withSetter(SetDmaBufUsage)
+                                 .build());
         }
+
+      private:
+        static C2R SetIonUsage(bool, C2P<C2StoreIonUsageInfo>& me) {
+            me.set().heapMask = ~0;
+            me.set().allocFlags = 0;
+            me.set().minAlignment = 0;
+            return C2R::Ok();
+        }
+
+        static C2R SetDmaBufUsage(bool, C2P<C2StoreDmaBufUsageInfo>& me) {
+            strncpy(me.set().m.heapName, "system", me.v.flexCount());
+            me.set().m.allocFlags = 0;
+            return C2R::Ok();
+        }
+
+        std::shared_ptr<C2StoreIonUsageInfo> mIonUsageInfo;
+        std::shared_ptr<C2StoreDmaBufUsageInfo> mDmaBufUsageInfo;
     };
 
     std::shared_ptr<C2ReflectorHelper> mReflector;
