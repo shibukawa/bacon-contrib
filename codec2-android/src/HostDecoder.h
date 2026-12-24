@@ -21,7 +21,7 @@ namespace android {
 
 class HostDecoder {
   public:
-    static constexpr uint8_t kAV1 = 4;
+    static constexpr uint8_t kH264 = 2, kHEVC = 3, kAV1 = 4;
     static constexpr size_t kMaxInput = 16 << 20;
     static constexpr int kMaxWidth = 4096, kMaxHeight = 4096;
 
@@ -33,13 +33,15 @@ class HostDecoder {
     void close();
     bool isOpen() const { return mHandle != 0; }
 
-    // decode sends one access unit (an AV1 temporal unit), with the index
-    // that its picture comes back with.
-    bool decode(const uint8_t* data, size_t size, uint64_t index);
+    // decode sends one access unit (or the codec config: H.264's and
+    // HEVC's parameter sets; an AV1 temporal unit), with the timestamp that
+    // its picture comes back with. The host gives pictures out by their
+    // timestamps (display order).
+    bool decode(const uint8_t* data, size_t size, uint64_t timestamp);
 
     struct Picture {
         int width, height;
-        uint64_t index;
+        uint64_t index;  // the timestamp it was sent with
         const uint8_t* i420;  // in the shared block, until the next operation
     };
     // picture gives the next picture that is ready, if there is one.

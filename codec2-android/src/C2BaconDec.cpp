@@ -1,11 +1,11 @@
 // Copyright 2026 bacon's authors. Apache-2.0.
 //
-// The interface of the component follows AOSP's C2SoftGav1Dec
-// (frameworks/av/media/codec2/components/gav1, Apache-2.0), without HDR10+
-// and 10-bit output for now.
+// The interface of the decoders follows AOSP's software ones (C2SoftGav1Dec,
+// C2SoftAvcDec, C2SoftHevcDec in frameworks/av/media/codec2/components,
+// Apache-2.0), without HDR and 10-bit output for now.
 
-#define LOG_TAG "C2BaconAv1Dec"
-#include "C2BaconAv1Dec.h"
+#define LOG_TAG "C2BaconDec"
+#include "C2BaconDec.h"
 
 #include <C2Config.h>
 #include <C2Debug.h>
@@ -19,11 +19,11 @@ namespace {
 constexpr size_t kMinInputBufferSize = 2 * 1024 * 1024;
 }  // namespace
 
-class C2BaconAv1Dec::IntfImpl : public SimpleInterface<void>::BaseParams {
+class C2BaconDec::IntfImpl : public SimpleInterface<void>::BaseParams {
   public:
-    explicit IntfImpl(const std::shared_ptr<C2ReflectorHelper>& helper)
-        : SimpleInterface<void>::BaseParams(helper, kBaconAv1DecName, C2Component::KIND_DECODER,
-                                            C2Component::DOMAIN_VIDEO, MEDIA_MIMETYPE_VIDEO_AV1) {
+    IntfImpl(const std::shared_ptr<C2ReflectorHelper>& helper, const DecoderSpec& spec)
+        : SimpleInterface<void>::BaseParams(helper, spec.name, C2Component::KIND_DECODER,
+                                            C2Component::DOMAIN_VIDEO, spec.mediaType) {
         noPrivateBuffers();
         noInputReferences();
         noOutputReferences();
@@ -46,19 +46,10 @@ class C2BaconAv1Dec::IntfImpl : public SimpleInterface<void>::BaseParams {
 
         addParameter(DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
                              .withDefault(new C2StreamProfileLevelInfo::input(
-                                     0u, C2Config::PROFILE_AV1_0, C2Config::LEVEL_AV1_2_1))
-                             .withFields({C2F(mProfileLevel, profile).oneOf({C2Config::PROFILE_AV1_0}),
-                                          C2F(mProfileLevel, level)
-                                                  .oneOf({
-                                                          C2Config::LEVEL_AV1_2, C2Config::LEVEL_AV1_2_1,
-                                                          C2Config::LEVEL_AV1_2_2, C2Config::LEVEL_AV1_2_3,
-                                                          C2Config::LEVEL_AV1_3, C2Config::LEVEL_AV1_3_1,
-                                                          C2Config::LEVEL_AV1_3_2, C2Config::LEVEL_AV1_3_3,
-                                                          C2Config::LEVEL_AV1_4, C2Config::LEVEL_AV1_4_1,
-                                                          C2Config::LEVEL_AV1_4_2, C2Config::LEVEL_AV1_4_3,
-                                                          C2Config::LEVEL_AV1_5, C2Config::LEVEL_AV1_5_1,
-                                                          C2Config::LEVEL_AV1_5_2, C2Config::LEVEL_AV1_5_3,
-                                                  })})
+                                     0u, C2Config::profile_t(spec.defaultProfile),
+                                     C2Config::level_t(spec.defaultLevel)))
+                             .withFields({C2F(mProfileLevel, profile).oneOf(spec.profiles),
+                                          C2F(mProfileLevel, level).oneOf(spec.levels)})
                              .withSetter(ProfileLevelSetter, mSize)
                              .build());
 
@@ -232,32 +223,37 @@ class C2BaconAv1Dec::IntfImpl : public SimpleInterface<void>::BaseParams {
     std::shared_ptr<C2StreamColorAspectsInfo::output> mColorAspects;
 };
 
-C2BaconAv1Dec::C2BaconAv1Dec(const char* name, c2_node_id_t id,
-                             const std::shared_ptr<IntfImpl>& intfImpl)
-    : SimpleC2Component(std::make_shared<SimpleInterface<IntfImpl>>(name, id, intfImpl)),
-      mIntf(intfImpl) {}
+C2BaconDec::C2BaconDec(const DecoderSpec& spec, c2_node_id_t id, const std::shared_ptr<IntfImpl>& intfImpl)
+    : SimpleC2Component(std::make_shared<SimpleInterface<IntfImpl>>(spec.name, id, intfImpl)),
+      mSpec(spec),
+      mIntf(intfImpl),
+      mHost(spec.hostCodec) {}
 
-C2BaconAv1Dec::~C2BaconAv1Dec() { onRelease(); }
+C2BaconDec::~C2BaconDec() { onRelease(); }
 
-c2_status_t C2BaconAv1Dec::onInit() {
+c2_status_t C2BaconDec::onInit() {
     mSignalledError = mSignalledOutputEos = false;
     return mHost.open(mWidth, mHeight) ? C2_OK : C2_CORRUPTED;
 }
 
-c2_status_t C2BaconAv1Dec::onStop() {
+void C2BaconDec::restart() {
     mSignalledError = mSignalledOutputEos = false;
+    mIndexOf.clear();
     mHost.reset(mWidth, mHeight);
+}
+
+c2_status_t C2BaconDec::onStop() {
+    restart();
     return C2_OK;
 }
 
-void C2BaconAv1Dec::onReset() { (void)onStop(); }
+void C2BaconDec::onReset() { (void)onStop(); }
 
-void C2BaconAv1Dec::onRelease() { mHost.close(); }
+void C2BaconDec::onRelease() { mHost.close(); }
 
-c2_status_t C2BaconAv1Dec::onFlush_sm() {
+c2_status_t C2BaconDec::onFlush_sm() {
     // What the host holds belongs to the works that are flushed.
-    mHost.reset(mWidth, mHeight);
-    mSignalledError = mSignalledOutputEos = false;
+    restart();
     return C2_OK;
 }
 
@@ -299,7 +295,7 @@ void copyI420(C2GraphicView& view, const uint8_t* src, int w, int h) {
 
 }  // namespace
 
-bool C2BaconAv1Dec::outputPicture(const HostDecoder::Picture& pic, const std::unique_ptr<C2Work>& work,
+bool C2BaconDec::outputPicture(const HostDecoder::Picture& pic, const std::unique_ptr<C2Work>& work,
                                   const std::shared_ptr<C2BlockPool>& pool) {
     if (uint32_t(pic.width) != mWidth || uint32_t(pic.height) != mHeight) {
         mWidth = pic.width;
@@ -337,7 +333,17 @@ bool C2BaconAv1Dec::outputPicture(const HostDecoder::Picture& pic, const std::un
         copyI420(view, pic.i420, pic.width, pic.height);
     }
     std::shared_ptr<C2Buffer> buffer = createGraphicBuffer(std::move(block), C2Rect(mWidth, mHeight));
-    uint64_t index = pic.index;
+    // The host gives the timestamp back; the work is the one of that
+    // timestamp, or the current one if there is none (a picture of no input
+    // that is known).
+    uint64_t index = work ? work->input.ordinal.frameIndex.peeku() : 0;
+    if (auto it = mIndexOf.find(pic.index); it != mIndexOf.end()) {
+        index = it->second;
+        mIndexOf.erase(it);
+    } else if (!work) {
+        ALOGW("a picture of timestamp %llu that no work has", (unsigned long long)pic.index);
+        return true;
+    }
     auto fill = [buffer, index](const std::unique_ptr<C2Work>& w) {
         uint32_t flags = 0;
         if ((w->input.flags & C2FrameData::FLAG_END_OF_STREAM) && c2_cntr64_t(index) == w->input.ordinal.frameIndex) {
@@ -357,7 +363,7 @@ bool C2BaconAv1Dec::outputPicture(const HostDecoder::Picture& pic, const std::un
     return true;
 }
 
-void C2BaconAv1Dec::outputPictures(const std::unique_ptr<C2Work>& work,
+void C2BaconDec::outputPictures(const std::unique_ptr<C2Work>& work,
                                    const std::shared_ptr<C2BlockPool>& pool) {
     HostDecoder::Picture pic;
     while (mHost.picture(&pic)) {
@@ -365,7 +371,7 @@ void C2BaconAv1Dec::outputPictures(const std::unique_ptr<C2Work>& work,
     }
 }
 
-void C2BaconAv1Dec::process(const std::unique_ptr<C2Work>& work, const std::shared_ptr<C2BlockPool>& pool) {
+void C2BaconDec::process(const std::unique_ptr<C2Work>& work, const std::shared_ptr<C2BlockPool>& pool) {
     work->result = C2_OK;
     work->workletsProcessed = 0u;
     work->worklets.front()->output.configUpdate.clear();
@@ -386,16 +392,19 @@ void C2BaconAv1Dec::process(const std::unique_ptr<C2Work>& work, const std::shar
         }
     }
     const bool eos = (work->input.flags & C2FrameData::FLAG_END_OF_STREAM) != 0;
-    // The codec config (av1C) is not for the host: the sequence header is
-    // in the temporal units too.
-    if (work->input.flags & C2FrameData::FLAG_CODEC_CONFIG) {
+    // The codec config of H.264 and HEVC (SPS, PPS, VPS) goes to the host;
+    // that of AV1 (av1C) does not: its temporal units have the sequence
+    // header.
+    const bool config = (work->input.flags & C2FrameData::FLAG_CODEC_CONFIG) != 0;
+    if (config && !mSpec.sendsCodecConfig) {
         fillEmptyWork(work);
         return;
     }
     if (inSize) {
-        if (!mHost.open(mWidth, mHeight) ||
-            !mHost.decode(view.data(), inSize, work->input.ordinal.frameIndex.peeku())) {
-            ALOGE("the host did not take a temporal unit of %zu bytes", inSize);
+        const uint64_t ts = work->input.ordinal.timestamp.peeku();
+        if (!config) mIndexOf[ts] = work->input.ordinal.frameIndex.peeku();
+        if (!mHost.open(mWidth, mHeight) || !mHost.decode(view.data(), inSize, ts)) {
+            ALOGE("the host did not take an access unit of %zu bytes", inSize);
             mSignalledError = true;
             work->result = C2_CORRUPTED;
             work->workletsProcessed = 1u;
@@ -406,12 +415,12 @@ void C2BaconAv1Dec::process(const std::unique_ptr<C2Work>& work, const std::shar
     if (eos) {
         drainInternal(DRAIN_COMPONENT_WITH_EOS, pool, work);
         mSignalledOutputEos = true;
-    } else if (!inSize) {
+    } else if (!inSize || config) {
         fillEmptyWork(work);
     }
 }
 
-c2_status_t C2BaconAv1Dec::drainInternal(uint32_t drainMode, const std::shared_ptr<C2BlockPool>& pool,
+c2_status_t C2BaconDec::drainInternal(uint32_t drainMode, const std::shared_ptr<C2BlockPool>& pool,
                                          const std::unique_ptr<C2Work>& work) {
     if (drainMode == NO_DRAIN) return C2_OK;
     if (drainMode == DRAIN_CHAIN) return C2_OMITTED;
@@ -423,7 +432,7 @@ c2_status_t C2BaconAv1Dec::drainInternal(uint32_t drainMode, const std::shared_p
     return C2_OK;
 }
 
-c2_status_t C2BaconAv1Dec::drain(uint32_t drainMode, const std::shared_ptr<C2BlockPool>& pool) {
+c2_status_t C2BaconDec::drain(uint32_t drainMode, const std::shared_ptr<C2BlockPool>& pool) {
     return drainInternal(drainMode, pool, nullptr);
 }
 
@@ -431,35 +440,76 @@ namespace {
 
 class Factory : public C2ComponentFactory {
   public:
-    explicit Factory(std::shared_ptr<C2ReflectorHelper> helper) : mHelper(std::move(helper)) {}
+    Factory(const DecoderSpec& spec, std::shared_ptr<C2ReflectorHelper> helper)
+        : mSpec(spec), mHelper(std::move(helper)) {}
 
     c2_status_t createComponent(c2_node_id_t id, std::shared_ptr<C2Component>* const component,
                                 std::function<void(C2Component*)> deleter) override {
         *component = std::shared_ptr<C2Component>(
-                new C2BaconAv1Dec(kBaconAv1DecName, id,
-                                  std::make_shared<C2BaconAv1Dec::IntfImpl>(mHelper)),
-                deleter);
+                new C2BaconDec(mSpec, id, std::make_shared<C2BaconDec::IntfImpl>(mHelper, mSpec)), deleter);
         return C2_OK;
     }
 
-    c2_status_t createInterface(c2_node_id_t id,
-                                std::shared_ptr<C2ComponentInterface>* const interface,
+    c2_status_t createInterface(c2_node_id_t id, std::shared_ptr<C2ComponentInterface>* const interface,
                                 std::function<void(C2ComponentInterface*)> deleter) override {
         *interface = std::shared_ptr<C2ComponentInterface>(
-                new SimpleInterface<C2BaconAv1Dec::IntfImpl>(
-                        kBaconAv1DecName, id, std::make_shared<C2BaconAv1Dec::IntfImpl>(mHelper)),
+                new SimpleInterface<C2BaconDec::IntfImpl>(
+                        mSpec.name, id, std::make_shared<C2BaconDec::IntfImpl>(mHelper, mSpec)),
                 deleter);
         return C2_OK;
     }
 
   private:
+    const DecoderSpec& mSpec;
     std::shared_ptr<C2ReflectorHelper> mHelper;
 };
 
 }  // namespace
 
-C2ComponentFactory* CreateBaconAv1DecFactory(std::shared_ptr<C2ReflectorHelper> helper) {
-    return new Factory(std::move(helper));
+C2ComponentFactory* CreateBaconDecFactory(const DecoderSpec& spec, std::shared_ptr<C2ReflectorHelper> helper) {
+    return new Factory(spec, std::move(helper));
+}
+
+// The profiles and levels of AOSP's software decoders, as far as the
+// host's decoders go (8 bits).
+const DecoderSpec& AvcDecoderSpec() {
+    static const DecoderSpec spec{
+            "c2.bacon.avc.decoder", MEDIA_MIMETYPE_VIDEO_AVC, HostDecoder::kH264, true,
+            C2Config::PROFILE_AVC_CONSTRAINED_BASELINE, C2Config::LEVEL_AVC_5_2,
+            {C2Config::PROFILE_AVC_CONSTRAINED_BASELINE, C2Config::PROFILE_AVC_BASELINE,
+             C2Config::PROFILE_AVC_MAIN, C2Config::PROFILE_AVC_CONSTRAINED_HIGH,
+             C2Config::PROFILE_AVC_PROGRESSIVE_HIGH, C2Config::PROFILE_AVC_HIGH},
+            {C2Config::LEVEL_AVC_1, C2Config::LEVEL_AVC_1B, C2Config::LEVEL_AVC_1_1, C2Config::LEVEL_AVC_1_2,
+             C2Config::LEVEL_AVC_1_3, C2Config::LEVEL_AVC_2, C2Config::LEVEL_AVC_2_1, C2Config::LEVEL_AVC_2_2,
+             C2Config::LEVEL_AVC_3, C2Config::LEVEL_AVC_3_1, C2Config::LEVEL_AVC_3_2, C2Config::LEVEL_AVC_4,
+             C2Config::LEVEL_AVC_4_1, C2Config::LEVEL_AVC_4_2, C2Config::LEVEL_AVC_5, C2Config::LEVEL_AVC_5_1,
+             C2Config::LEVEL_AVC_5_2}};
+    return spec;
+}
+
+const DecoderSpec& HevcDecoderSpec() {
+    static const DecoderSpec spec{
+            "c2.bacon.hevc.decoder", MEDIA_MIMETYPE_VIDEO_HEVC, HostDecoder::kHEVC, true,
+            C2Config::PROFILE_HEVC_MAIN, C2Config::LEVEL_HEVC_MAIN_5_1,
+            {C2Config::PROFILE_HEVC_MAIN, C2Config::PROFILE_HEVC_MAIN_STILL},
+            {C2Config::LEVEL_HEVC_MAIN_1, C2Config::LEVEL_HEVC_MAIN_2, C2Config::LEVEL_HEVC_MAIN_2_1,
+             C2Config::LEVEL_HEVC_MAIN_3, C2Config::LEVEL_HEVC_MAIN_3_1, C2Config::LEVEL_HEVC_MAIN_4,
+             C2Config::LEVEL_HEVC_MAIN_4_1, C2Config::LEVEL_HEVC_MAIN_5, C2Config::LEVEL_HEVC_MAIN_5_1,
+             C2Config::LEVEL_HEVC_MAIN_5_2, C2Config::LEVEL_HEVC_HIGH_4, C2Config::LEVEL_HEVC_HIGH_4_1,
+             C2Config::LEVEL_HEVC_HIGH_5, C2Config::LEVEL_HEVC_HIGH_5_1, C2Config::LEVEL_HEVC_HIGH_5_2}};
+    return spec;
+}
+
+const DecoderSpec& Av1DecoderSpec() {
+    static const DecoderSpec spec{
+            "c2.bacon.av1.decoder", MEDIA_MIMETYPE_VIDEO_AV1, HostDecoder::kAV1, false,
+            C2Config::PROFILE_AV1_0, C2Config::LEVEL_AV1_2_1,
+            {C2Config::PROFILE_AV1_0},
+            {C2Config::LEVEL_AV1_2, C2Config::LEVEL_AV1_2_1, C2Config::LEVEL_AV1_2_2, C2Config::LEVEL_AV1_2_3,
+             C2Config::LEVEL_AV1_3, C2Config::LEVEL_AV1_3_1, C2Config::LEVEL_AV1_3_2, C2Config::LEVEL_AV1_3_3,
+             C2Config::LEVEL_AV1_4, C2Config::LEVEL_AV1_4_1, C2Config::LEVEL_AV1_4_2, C2Config::LEVEL_AV1_4_3,
+             C2Config::LEVEL_AV1_5, C2Config::LEVEL_AV1_5_1, C2Config::LEVEL_AV1_5_2, C2Config::LEVEL_AV1_5_3}};
+    return spec;
 }
 
 }  // namespace android

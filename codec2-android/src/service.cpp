@@ -18,7 +18,7 @@
 #include <map>
 #include <memory>
 
-#include "C2BaconAv1Dec.h"
+#include "C2BaconDec.h"
 
 namespace {
 
@@ -28,7 +28,9 @@ using namespace android;
 class Store : public C2ComponentStore {
   public:
     Store() : mReflector(std::make_shared<C2ReflectorHelper>()), mInterface(mReflector) {
-        add(CreateBaconAv1DecFactory(mReflector));
+        add(CreateBaconDecFactory(AvcDecoderSpec(), mReflector));
+        add(CreateBaconDecFactory(HevcDecoderSpec(), mReflector));
+        add(CreateBaconDecFactory(Av1DecoderSpec(), mReflector));
     }
 
     C2String getName() const override { return "bacon"; }
