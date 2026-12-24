@@ -120,5 +120,5 @@ cp "$A/external/libcxx/LICENSE.TXT" "$pkg/licenses/libcxx-LICENSE.txt"
 cp "$A/external/libexif/COPYING" "$pkg/licenses/libexif-COPYING.txt"
 cp "$A/external/libjpeg-turbo/LICENSE.md" "$pkg/licenses/libjpeg-turbo-LICENSE.md"
 cp "$A/external/libyuv/files/LICENSE" "$pkg/licenses/libyuv-LICENSE.txt"
-cp "$A/external/tinyxml2/LICENSE.txt" "$pkg/licenses/tinyxml2-LICENSE.txt"
+cp "$A/external/tinyxml2/LICENSE.TXT" "$pkg/licenses/tinyxml2-LICENSE.txt"
 (cd "$root/dist" && COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name" && shasum -a 256 "$name.tar.gz")
