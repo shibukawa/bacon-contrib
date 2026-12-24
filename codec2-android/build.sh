@@ -62,10 +62,11 @@ echo "::endgroup::"
 echo "::group::Build"
 # The platform's libc++ (std::__1, as the device's libraries), not the
 # NDK's; the NDK's bionic headers have the *_l functions that libc++'s
-# fallback would define again.
+# fallback would define again. NDK r30 has no PAGE_SIZE (16 KiB pages):
+# Android 14's libraries, which FMQ's inline code goes with, have 4 KiB.
 flags="-std=gnu++17 -O2 -fPIC -fno-exceptions -fno-rtti -Wall -Wno-unused-parameter
 	-Wno-deprecated-declarations -nostdinc++ -D__ANDROID_VNDK__ -D__ANDROID_VENDOR__
-	-D_LIBCPP_SUPPORT_XLOCALE_POSIX_L_FALLBACK_H"
+	-D_LIBCPP_SUPPORT_XLOCALE_POSIX_L_FALLBACK_H -DPAGE_SIZE=4096"
 av=$A/frameworks/av/media
 inc="-isystem $A/external/libcxx/include
 	-I$here/src
