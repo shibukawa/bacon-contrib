@@ -2,7 +2,9 @@
 //
 // android.hardware.media.c2@1.2-service-bacon: bacon's Codec2 HAL, as
 // IComponentStore/default1 (the framework takes default[0-9]*), with the
-// components whose pictures bacon decodes on the host. It follows AOSP's
+// codecs that bacon runs on the host's hardware: those that bacon names in
+// ro.boot.bacon.codecs (androidboot.bacon.codecs, what the host has: avcdec,
+// hevcdec, av1dec, avcenc, hevcenc; "none"), all of them when it is not set. It follows AOSP's
 // sample vendor service (frameworks/av/media/codec2/hal/services/vendor.cpp,
 // Apache-2.0).
 
@@ -15,7 +17,11 @@
 #include <log/log.h>
 #include <util/C2InterfaceHelper.h>
 
+#include <sys/system_properties.h>
+
 #include <map>
+#include <set>
+#include <sstream>
 #include <string.h>
 #include <memory>
 
@@ -30,11 +36,29 @@ using namespace android;
 class Store : public C2ComponentStore {
   public:
     Store() : mReflector(std::make_shared<C2ReflectorHelper>()), mInterface(mReflector) {
-        add(CreateBaconDecFactory(AvcDecoderSpec(), mReflector));
-        add(CreateBaconDecFactory(HevcDecoderSpec(), mReflector));
-        add(CreateBaconDecFactory(Av1DecoderSpec(), mReflector));
-        add(CreateBaconEncFactory(AvcEncoderSpec(), mReflector));
-        add(CreateBaconEncFactory(HevcEncoderSpec(), mReflector));
+        std::set<std::string> host = HostCodecs();
+        auto has = [&](const char* name) { return host.empty() || host.count(name) > 0; };
+        if (has("avcdec")) add(CreateBaconDecFactory(AvcDecoderSpec(), mReflector));
+        if (has("hevcdec")) add(CreateBaconDecFactory(HevcDecoderSpec(), mReflector));
+        if (has("av1dec")) add(CreateBaconDecFactory(Av1DecoderSpec(), mReflector));
+        if (has("avcenc")) add(CreateBaconEncFactory(AvcEncoderSpec(), mReflector));
+        if (has("hevcenc")) add(CreateBaconEncFactory(HevcEncoderSpec(), mReflector));
+        std::string names;
+        for (auto& [name, f] : mFactories) names += (names.empty() ? "" : ", ") + name;
+        ALOGI("components: %s", names.empty() ? "none (the host has no codec)" : names.c_str());
+    }
+
+    // HostCodecs are the names in ro.boot.bacon.codecs; none when it is not
+    // set (a bacon before it, which had them all).
+    static std::set<std::string> HostCodecs() {
+        char value[PROP_VALUE_MAX] = "";
+        __system_property_get("ro.boot.bacon.codecs", value);
+        std::set<std::string> out;
+        std::stringstream ss(value);
+        for (std::string name; std::getline(ss, name, ',');) {
+            if (!name.empty()) out.insert(name);
+        }
+        return out;  // "none" matches no component
     }
 
     C2String getName() const override { return "bacon"; }

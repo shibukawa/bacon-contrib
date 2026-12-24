@@ -13,6 +13,13 @@ through hwmediacodec), reached through `/dev/goldfish_address_space`:
 | `c2.bacon.avc.encoder` | `video/avc` (Baseline, Main, High) |
 | `c2.bacon.hevc.encoder` | `video/hevc` (Main) |
 
+The service registers only the codecs that the host has: bacon probes
+its hardware and names them in `ro.boot.bacon.codecs` (`avcdec`,
+`hevcdec`, `av1dec`, `avcenc`, `hevcenc`; `none`), and the framework lists
+the components of the store alone. A Mac without an AV1 decoder has no
+`c2.bacon.av1.decoder`, and apps take Android's own. All five are
+registered when the property is not set.
+
 It is bacon's own HAL, not a change of the emulator's or Cuttlefish's: the
 emulator has no AV1 decoder and no hardware encoders, and the host has no
 VP9 decoder nor AV1 encoder.
