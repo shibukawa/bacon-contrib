@@ -1,0 +1,515 @@
+Subject: venus: vertex formats of the shader's numeric type on macOS
+
+Metal fails a render pipeline whose vertex shader reads an input through a
+vertex format of another numeric type, where Vulkan drivers take it and
+leave the values undefined:
+
+  [mvk-error] VK_ERROR_INITIALIZATION_FAILED: Render pipeline compile failed
+  (Error code 2): Vertex attribute m_14(2) of type uint2 cannot be read using
+  MTLAttributeFormatFloat4.
+
+ANGLE gives float formats to the attributes an app leaves disabled, whatever
+the type in the shader; Chrome's GPU process does this. Venus creates
+pipelines without waiting, so the guest never learns of the failure, and its
+later vkDestroyPipeline of the missing pipeline ends the context.
+
+vkCreateShaderModule keeps the SPIR-V of modules with a vertex entry point.
+vkCreateGraphicsPipelines reads the types of the vertex stage's inputs, by
+location, from it and gives each attribute whose format Metal cannot read
+into that type a format with the same components of the shader's type
+(UINT/SINT for integer inputs; SFLOAT for 32-bit and USCALED for 8- and
+16-bit integer formats read into float inputs), when the device has that
+format for vertex buffers. 64-bit inputs, structs and locations whose
+inputs disagree are left alone, as are pipelines with dynamic vertex input.
+
+diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
+index 76709b9..2224f8d 100644
+--- a/src/venus/vkr_pipeline.c
++++ b/src/venus/vkr_pipeline.c
+@@ -7,6 +7,444 @@
+ 
+ #include "vkr_pipeline_gen.h"
+ 
++#include "vkr_physical_device.h"
++
++#ifdef __APPLE__
++
++/* Metal fails a render pipeline whose vertex shader reads an input with a
++ * vertex format of another numeric type (MoltenVK: "Vertex attribute a(2) of
++ * type uint2 cannot be read using MTLAttributeFormatFloat4"), where Vulkan
++ * drivers take it (the values are undefined). ANGLE gives float formats to
++ * the attributes an app leaves disabled, whatever the shader's type. Venus
++ * creates pipelines without waiting, so the guest never learns of the
++ * failure, and its vkDestroyPipeline of the missing pipeline ends the
++ * context. vkCreateGraphicsPipelines reads the types of the vertex inputs
++ * from the SPIR-V and gives such attributes a format of the shader's type
++ * with the same components.
++ */
++
++enum vkr_vertex_input_type {
++   VKR_VERTEX_INPUT_NONE = 0,
++   VKR_VERTEX_INPUT_FLOAT,
++   VKR_VERTEX_INPUT_SINT,
++   VKR_VERTEX_INPUT_UINT,
++   /* 64-bit, or inputs at a location that disagree: left alone */
++   VKR_VERTEX_INPUT_OTHER,
++};
++
++#define VKR_VERTEX_INPUT_LOCATIONS 64
++
++#define VKR_SPIRV_MAGIC 0x07230203u
++#define VKR_SPIRV_MAX_BOUND (1u << 22)
++
++enum {
++   VKR_SPV_OP_ENTRY_POINT = 15,
++   VKR_SPV_OP_TYPE_INT = 21,
++   VKR_SPV_OP_TYPE_FLOAT = 22,
++   VKR_SPV_OP_TYPE_VECTOR = 23,
++   VKR_SPV_OP_TYPE_MATRIX = 24,
++   VKR_SPV_OP_TYPE_ARRAY = 28,
++   VKR_SPV_OP_TYPE_POINTER = 32,
++   VKR_SPV_OP_CONSTANT = 43,
++   VKR_SPV_OP_FUNCTION = 54,
++   VKR_SPV_OP_VARIABLE = 59,
++   VKR_SPV_OP_DECORATE = 71,
++   VKR_SPV_EXECUTION_MODEL_VERTEX = 0,
++   VKR_SPV_STORAGE_CLASS_INPUT = 1,
++   VKR_SPV_DECORATION_LOCATION = 30,
++};
++
++struct vkr_spirv_id {
++   uint8_t type;         /* enum vkr_vertex_input_type of a type */
++   uint8_t input_var;    /* an Input OpVariable */
++   uint8_t interface;    /* in the interface of the entry point */
++   uint16_t locations;   /* locations a type takes */
++   uint32_t ref;         /* pointee of a pointer type, type of a variable,
++                            value of a constant */
++   uint32_t location;    /* Location + 1, 0 when undecorated */
++};
++
++/* The name of an OpEntryPoint (words [3, count)) is that of entry; returns
++ * the words of the name, 0 when it is not.
++ */
++static uint32_t
++vkr_spirv_entry_point_name(const uint32_t *ins, uint32_t count, const char *entry)
++{
++   const size_t len = strlen(entry);
++   uint32_t words = (uint32_t)(len / 4 + 1);
++   if (3 + words > count)
++      return 0;
++   const char *name = (const char *)&ins[3];
++   if (memcmp(name, entry, len) || name[len] != '\0')
++      return 0;
++   return words;
++}
++
++/* Fills types with the type of each location of the vertex inputs of entry
++ * in code. Returns false when the module is not understood, or has no such
++ * vertex entry point.
++ */
++static bool
++vkr_spirv_vertex_inputs(const uint32_t *code,
++                        size_t word_count,
++                        const char *entry,
++                        uint8_t types[VKR_VERTEX_INPUT_LOCATIONS])
++{
++   memset(types, 0, VKR_VERTEX_INPUT_LOCATIONS);
++   if (!code || !entry || word_count < 5 || code[0] != VKR_SPIRV_MAGIC)
++      return false;
++   const uint32_t bound = code[3];
++   if (!bound || bound > VKR_SPIRV_MAX_BOUND)
++      return false;
++   struct vkr_spirv_id *ids = calloc(bound, sizeof(*ids));
++   if (!ids)
++      return false;
++
++   bool found = false;
++   bool ok = true;
++   for (size_t i = 5; i < word_count && ok;) {
++      const uint32_t *ins = &code[i];
++      const uint32_t op = ins[0] & 0xffff;
++      const uint32_t count = ins[0] >> 16;
++      if (!count || count > word_count - i) {
++         ok = false;
++         break;
++      }
++      i += count;
++
++      /* the global declarations end with the first function */
++      if (op == VKR_SPV_OP_FUNCTION)
++         break;
++
++      switch (op) {
++      case VKR_SPV_OP_ENTRY_POINT: {
++         if (found || count < 4 || ins[1] != VKR_SPV_EXECUTION_MODEL_VERTEX)
++            break;
++         const uint32_t name_words = vkr_spirv_entry_point_name(ins, count, entry);
++         if (!name_words)
++            break;
++         found = true;
++         for (uint32_t j = 3 + name_words; j < count; j++) {
++            if (ins[j] < bound)
++               ids[ins[j]].interface = 1;
++         }
++         break;
++      }
++      case VKR_SPV_OP_DECORATE:
++         if (count >= 4 && ins[1] < bound && ins[2] == VKR_SPV_DECORATION_LOCATION &&
++             ins[3] < VKR_VERTEX_INPUT_LOCATIONS)
++            ids[ins[1]].location = ins[3] + 1;
++         break;
++      case VKR_SPV_OP_TYPE_INT:
++         if (count >= 4 && ins[1] < bound) {
++            ids[ins[1]].type = ins[2] > 32 ? VKR_VERTEX_INPUT_OTHER
++                               : ins[3]    ? VKR_VERTEX_INPUT_SINT
++                                           : VKR_VERTEX_INPUT_UINT;
++            ids[ins[1]].locations = 1;
++         }
++         break;
++      case VKR_SPV_OP_TYPE_FLOAT:
++         if (count >= 3 && ins[1] < bound) {
++            ids[ins[1]].type = ins[2] > 32 ? VKR_VERTEX_INPUT_OTHER : VKR_VERTEX_INPUT_FLOAT;
++            ids[ins[1]].locations = 1;
++         }
++         break;
++      case VKR_SPV_OP_TYPE_VECTOR:
++         if (count >= 4 && ins[1] < bound && ins[2] < bound) {
++            ids[ins[1]].type = ids[ins[2]].type;
++            ids[ins[1]].locations = 1;
++         }
++         break;
++      case VKR_SPV_OP_TYPE_MATRIX:
++      case VKR_SPV_OP_TYPE_ARRAY:
++         if (count >= 4 && ins[1] < bound && ins[2] < bound) {
++            /* columns of a matrix, or the constant length of an array */
++            const uint32_t n = op == VKR_SPV_OP_TYPE_MATRIX ? ins[3]
++                               : ins[3] < bound          ? ids[ins[3]].ref
++                                                         : 0;
++            const uint32_t locations = n * ids[ins[2]].locations;
++            if (n && n <= VKR_VERTEX_INPUT_LOCATIONS && locations <= VKR_VERTEX_INPUT_LOCATIONS) {
++               ids[ins[1]].type = ids[ins[2]].type;
++               ids[ins[1]].locations = (uint16_t)locations;
++            }
++         }
++         break;
++      case VKR_SPV_OP_CONSTANT:
++         if (count >= 4 && ins[2] < bound)
++            ids[ins[2]].ref = ins[3];
++         break;
++      case VKR_SPV_OP_TYPE_POINTER:
++         if (count >= 4 && ins[1] < bound)
++            ids[ins[1]].ref = ins[3];
++         break;
++      case VKR_SPV_OP_VARIABLE:
++         if (count >= 4 && ins[2] < bound && ins[3] == VKR_SPV_STORAGE_CLASS_INPUT) {
++            ids[ins[2]].input_var = 1;
++            ids[ins[2]].ref = ins[1];
++         }
++         break;
++      default:
++         break;
++      }
++   }
++
++   if (ok && found) {
++      for (uint32_t id = 0; id < bound; id++) {
++         const struct vkr_spirv_id *var = &ids[id];
++         if (!var->input_var || !var->interface || !var->location || var->ref >= bound)
++            continue;
++         const uint32_t pointee = ids[var->ref].ref;
++         if (pointee >= bound)
++            continue;
++         const struct vkr_spirv_id *type = &ids[pointee];
++         /* structs and the like: those locations are left alone */
++         const uint8_t t = type->locations ? type->type : VKR_VERTEX_INPUT_OTHER;
++         const uint32_t n = type->locations ? type->locations : 1;
++         for (uint32_t l = var->location - 1; l < var->location - 1 + n &&
++                                              l < VKR_VERTEX_INPUT_LOCATIONS;
++              l++) {
++            if (types[l] == VKR_VERTEX_INPUT_NONE)
++               types[l] = t;
++            else if (types[l] != t)
++               types[l] = VKR_VERTEX_INPUT_OTHER;
++         }
++      }
++   }
++
++   free(ids);
++   return ok && found;
++}
++
++static bool
++vkr_spirv_has_vertex_entry_point(const uint32_t *code, size_t word_count)
++{
++   if (!code || word_count < 5 || code[0] != VKR_SPIRV_MAGIC)
++      return false;
++   for (size_t i = 5; i < word_count;) {
++      const uint32_t op = code[i] & 0xffff;
++      const uint32_t count = code[i] >> 16;
++      if (!count || count > word_count - i)
++         return false;
++      if (op == VKR_SPV_OP_FUNCTION)
++         return false;
++      if (op == VKR_SPV_OP_ENTRY_POINT && count >= 2 &&
++          code[i + 1] == VKR_SPV_EXECUTION_MODEL_VERTEX)
++         return true;
++      i += count;
++   }
++   return false;
++}
++
++/* The formats of one layout of components, by numeric format. */
++struct vkr_vertex_format_family {
++   uint8_t bits; /* of a component */
++   VkFormat formats[8];
++};
++
++enum {
++   VKR_FMT_UNORM,
++   VKR_FMT_SNORM,
++   VKR_FMT_USCALED,
++   VKR_FMT_SSCALED,
++   VKR_FMT_UINT,
++   VKR_FMT_SINT,
++   VKR_FMT_SFLOAT,
++   VKR_FMT_SRGB,
++};
++
++#define VKR_FAMILY8(p, s)                                                                \
++   {                                                                                     \
++      8,                                                                                 \
++      {                                                                                  \
++         VK_FORMAT_##p##_UNORM##s, VK_FORMAT_##p##_SNORM##s, VK_FORMAT_##p##_USCALED##s, \
++            VK_FORMAT_##p##_SSCALED##s, VK_FORMAT_##p##_UINT##s, VK_FORMAT_##p##_SINT##s, \
++            VK_FORMAT_UNDEFINED, VK_FORMAT_##p##_SRGB##s                                 \
++      }                                                                                  \
++   }
++#define VKR_FAMILY10(p)                                                                  \
++   {                                                                                     \
++      10,                                                                                \
++      {                                                                                  \
++         VK_FORMAT_##p##_UNORM_PACK32, VK_FORMAT_##p##_SNORM_PACK32,                     \
++            VK_FORMAT_##p##_USCALED_PACK32, VK_FORMAT_##p##_SSCALED_PACK32,              \
++            VK_FORMAT_##p##_UINT_PACK32, VK_FORMAT_##p##_SINT_PACK32,                    \
++            VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED                                     \
++      }                                                                                  \
++   }
++#define VKR_FAMILY16(p)                                                                  \
++   {                                                                                     \
++      16,                                                                                \
++      {                                                                                  \
++         VK_FORMAT_##p##_UNORM, VK_FORMAT_##p##_SNORM, VK_FORMAT_##p##_USCALED,          \
++            VK_FORMAT_##p##_SSCALED, VK_FORMAT_##p##_UINT, VK_FORMAT_##p##_SINT,         \
++            VK_FORMAT_##p##_SFLOAT, VK_FORMAT_UNDEFINED                                  \
++      }                                                                                  \
++   }
++#define VKR_FAMILY32(p)                                                                  \
++   {                                                                                     \
++      32,                                                                                \
++      {                                                                                  \
++         VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED,                  \
++            VK_FORMAT_UNDEFINED, VK_FORMAT_##p##_UINT, VK_FORMAT_##p##_SINT,             \
++            VK_FORMAT_##p##_SFLOAT, VK_FORMAT_UNDEFINED                                  \
++      }                                                                                  \
++   }
++
++static const struct vkr_vertex_format_family vkr_vertex_format_families[] = {
++   VKR_FAMILY8(R8, ),
++   VKR_FAMILY8(R8G8, ),
++   VKR_FAMILY8(R8G8B8, ),
++   VKR_FAMILY8(B8G8R8, ),
++   VKR_FAMILY8(R8G8B8A8, ),
++   VKR_FAMILY8(B8G8R8A8, ),
++   VKR_FAMILY8(A8B8G8R8, _PACK32),
++   VKR_FAMILY10(A2R10G10B10),
++   VKR_FAMILY10(A2B10G10R10),
++   VKR_FAMILY16(R16),
++   VKR_FAMILY16(R16G16),
++   VKR_FAMILY16(R16G16B16),
++   VKR_FAMILY16(R16G16B16A16),
++   VKR_FAMILY32(R32),
++   VKR_FAMILY32(R32G32),
++   VKR_FAMILY32(R32G32B32),
++   VKR_FAMILY32(R32G32B32A32),
++};
++
++/* The format Metal reads into an input of type, or VK_FORMAT_UNDEFINED to
++ * keep format. Tried on MoltenVK 1.4.2 / Apple M3: uint inputs take UINT
++ * formats only (and USCALED), int inputs SINT formats and 8- and 16-bit UINT
++ * (and SSCALED), float inputs float, normalized, scaled and 8- and 16-bit
++ * SINT formats; the component count need not match. The new format has the
++ * same components: an integer one of the shader's signedness for an integer
++ * input (the bits are kept); for a float input SFLOAT for 32-bit components
++ * (the bits are kept) and USCALED for 8- and 16-bit ones.
++ */
++static VkFormat
++vkr_vertex_format_for_input(VkFormat format, enum vkr_vertex_input_type type)
++{
++   for (size_t i = 0; i < ARRAY_SIZE(vkr_vertex_format_families); i++) {
++      const struct vkr_vertex_format_family *family = &vkr_vertex_format_families[i];
++      for (int k = 0; k < 8; k++) {
++         if (family->formats[k] != format)
++            continue;
++         const bool is_uint = k == VKR_FMT_UINT;
++         const bool is_sint = k == VKR_FMT_SINT;
++         switch (type) {
++         case VKR_VERTEX_INPUT_UINT:
++            return is_uint ? VK_FORMAT_UNDEFINED : family->formats[VKR_FMT_UINT];
++         case VKR_VERTEX_INPUT_SINT:
++            if (is_sint || (is_uint && family->bits < 32))
++               return VK_FORMAT_UNDEFINED;
++            return family->formats[VKR_FMT_SINT];
++         case VKR_VERTEX_INPUT_FLOAT:
++            if (family->bits == 32 && (is_uint || is_sint))
++               return family->formats[VKR_FMT_SFLOAT];
++            if (is_uint)
++               return family->formats[VKR_FMT_USCALED];
++            return VK_FORMAT_UNDEFINED;
++         default:
++            return VK_FORMAT_UNDEFINED;
++         }
++      }
++   }
++   return VK_FORMAT_UNDEFINED;
++}
++
++static bool
++vkr_vertex_format_supported(struct vkr_device *dev, VkFormat format)
++{
++   struct vkr_physical_device *physical_dev = dev->physical_device;
++   VkFormatProperties props = { 0 };
++   physical_dev->proc_table.GetPhysicalDeviceFormatProperties(
++      physical_dev->base.handle.physical_device, format, &props);
++   return props.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
++}
++
++/* Before the handles are replaced: the modules are vkr_shader_modules. */
++static void
++vkr_pipeline_fix_vertex_attributes(struct vkr_device *dev,
++                                   struct vn_command_vkCreateGraphicsPipelines *args)
++{
++   for (uint32_t i = 0; i < args->createInfoCount; i++) {
++      const VkGraphicsPipelineCreateInfo *info = &args->pCreateInfos[i];
++      const VkPipelineVertexInputStateCreateInfo *vi = info->pVertexInputState;
++      if (!vi || !vi->vertexAttributeDescriptionCount || !vi->pVertexAttributeDescriptions ||
++          !info->pStages)
++         continue;
++
++      const uint32_t *code = NULL;
++      size_t word_count = 0;
++      const char *entry = NULL;
++      for (uint32_t s = 0; s < info->stageCount; s++) {
++         const VkPipelineShaderStageCreateInfo *stage = &info->pStages[s];
++         if (stage->stage != VK_SHADER_STAGE_VERTEX_BIT)
++            continue;
++         entry = stage->pName;
++         if (stage->module) {
++            const struct vkr_shader_module *module =
++               vkr_shader_module_from_handle(stage->module);
++            code = module->code;
++            word_count = module->code_size / 4;
++         } else {
++            const VkShaderModuleCreateInfo *module_info =
++               vkr_find_struct(stage->pNext, VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
++            if (module_info) {
++               code = module_info->pCode;
++               word_count = module_info->codeSize / 4;
++            }
++         }
++         break;
++      }
++
++      uint8_t types[VKR_VERTEX_INPUT_LOCATIONS];
++      if (!word_count || !vkr_spirv_vertex_inputs(code, word_count, entry, types))
++         continue;
++
++      VkVertexInputAttributeDescription *attrs =
++         (VkVertexInputAttributeDescription *)vi->pVertexAttributeDescriptions;
++      for (uint32_t a = 0; a < vi->vertexAttributeDescriptionCount; a++) {
++         if (attrs[a].location >= VKR_VERTEX_INPUT_LOCATIONS)
++            continue;
++         const VkFormat format =
++            vkr_vertex_format_for_input(attrs[a].format, types[attrs[a].location]);
++         if (format != VK_FORMAT_UNDEFINED && vkr_vertex_format_supported(dev, format))
++            attrs[a].format = format;
++      }
++   }
++}
++
++/* vkr_shader_module_create_and_add, keeping the code of a module with a
++ * vertex entry point in the vkr_shader_module.
++ */
++static void
++vkr_shader_module_create_with_code(struct vkr_context *ctx,
++                                   struct vn_command_vkCreateShaderModule *args)
++{
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   const VkShaderModuleCreateInfo *info = args->pCreateInfo;
++   const size_t code_size =
++      vkr_spirv_has_vertex_entry_point(info->pCode, info->codeSize / 4) ? info->codeSize : 0;
++
++   struct vkr_shader_module *obj = vkr_context_alloc_object(
++      ctx, sizeof(*obj) + code_size, VK_OBJECT_TYPE_SHADER_MODULE, args->pShaderModule);
++   if (!obj) {
++      args->ret = VK_ERROR_OUT_OF_HOST_MEMORY;
++      return;
++   }
++   obj->code_size = code_size;
++   if (code_size)
++      memcpy(obj->code, info->pCode, code_size);
++
++   if (vkr_shader_module_create_driver_handle(ctx, args, obj) != VK_SUCCESS) {
++      free(obj);
++      return;
++   }
++
++   vkr_device_add_object(ctx, dev, &obj->base);
++}
++
++#endif /* __APPLE__ */
++
+ static void
+ vkr_dispatch_vkCreateShaderModule(struct vn_dispatch_context *dispatch,
+                                   struct vn_command_vkCreateShaderModule *args)
+@@ -41,7 +479,11 @@ vkr_dispatch_vkCreateShaderModule(struct vn_dispatch_context *dispatch,
+       return;
+    }
+ 
++#ifdef __APPLE__
++   vkr_shader_module_create_with_code(dispatch->data, args);
++#else
+    vkr_shader_module_create_and_add(dispatch->data, args);
++#endif
+ }
+ 
+ static void
+@@ -114,6 +556,10 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct object_array arr;
+ 
++#ifdef __APPLE__
++   vkr_pipeline_fix_vertex_attributes(dev, args);
++#endif
++
+    if (vkr_graphics_pipeline_create_array(ctx, args, &arr) < VK_SUCCESS)
+       return;
+ 
+diff --git a/src/venus/vkr_pipeline.h b/src/venus/vkr_pipeline.h
+index a356ebf..e5243fb 100644
+--- a/src/venus/vkr_pipeline.h
++++ b/src/venus/vkr_pipeline.h
+@@ -10,6 +10,14 @@
+ 
+ struct vkr_shader_module {
+    struct vkr_object base;
++#ifdef __APPLE__
++   /* the SPIR-V of a module with a vertex entry point, which
++    * vkCreateGraphicsPipelines reads the types of the vertex inputs from;
++    * code_size is 0 for other modules
++    */
++   size_t code_size;
++   uint32_t code[];
++#endif
+ };
+ VKR_DEFINE_OBJECT_CAST(shader_module, VK_OBJECT_TYPE_SHADER_MODULE, VkShaderModule)
+ 

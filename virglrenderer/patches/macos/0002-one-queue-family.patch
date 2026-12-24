@@ -1,0 +1,53 @@
+Subject: venus: one queue family for the guest on macOS
+
+MoltenVK has four queue families, alike (graphics, compute and transfer,
+one queue each). ANGLE creates its device at once only when one family
+can draw; with more it waits for a window surface but sets up its memory
+allocator first, with no device, and Android's SurfaceFlinger crashes
+(RendererVk::initializeMemoryAllocator). The guest is shown the first
+family only.
+
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index 704b482..aed76d6 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -713,6 +713,23 @@ vkr_dispatch_vkGetPhysicalDeviceProperties(
+    *args->pProperties = physical_dev->properties;
+ }
+ 
++/* MoltenVK has four queue families, alike (graphics, compute and transfer,
++ * one queue each). ANGLE creates its device at once only when one family
++ * can draw; with more it waits for a window surface, but sets up its
++ * memory allocator first, with no device (Android's SurfaceFlinger, which
++ * has no surface yet, crashes). The guest is shown the first family only.
++ */
++static void
++vkr_physical_device_clamp_queue_families(uint32_t *count)
++{
++#ifdef __APPLE__
++   if (count && *count > 1)
++      *count = 1;
++#else
++   (void)count;
++#endif
++}
++
+ static void
+ vkr_dispatch_vkGetPhysicalDeviceQueueFamilyProperties(
+    UNUSED struct vn_dispatch_context *dispatch,
+@@ -726,6 +743,7 @@ vkr_dispatch_vkGetPhysicalDeviceQueueFamilyProperties(
+    vk->GetPhysicalDeviceQueueFamilyProperties(args->physicalDevice,
+                                               args->pQueueFamilyPropertyCount,
+                                               args->pQueueFamilyProperties);
++   vkr_physical_device_clamp_queue_families(args->pQueueFamilyPropertyCount);
+ }
+ 
+ static void
+@@ -821,6 +839,7 @@ vkr_dispatch_vkGetPhysicalDeviceQueueFamilyProperties2(
+    vk->GetPhysicalDeviceQueueFamilyProperties2(args->physicalDevice,
+                                                args->pQueueFamilyPropertyCount,
+                                                args->pQueueFamilyProperties);
++   vkr_physical_device_clamp_queue_families(args->pQueueFamilyPropertyCount);
+ }
+ 
+ static void
