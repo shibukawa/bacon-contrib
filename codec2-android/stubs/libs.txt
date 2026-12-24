@@ -1,0 +1,15 @@
+libc++.so
+libcodec2.so
+libcodec2_vndk.so
+libcodec2_hidl@1.0.so
+libcodec2_hidl@1.1.so
+libcodec2_hidl@1.2.so
+libhidlbase.so
+libutils.so
+libcutils.so
+libbase.so
+libstagefright_foundation.so
+libsfplugin_ccodec_utils.so
+android.hardware.media.c2@1.0.so
+android.hardware.media.c2@1.1.so
+android.hardware.media.c2@1.2.so
