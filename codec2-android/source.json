@@ -1,0 +1,9 @@
+{
+  "android": "14",
+  "sdk": 34,
+  "ndk": {
+    "url": "https://dl.google.com/android/repository/android-ndk-r30-linux.zip",
+    "sha1": "5107f898313790e449e87eee2183d9a20602dee9",
+    "directory": "android-ndk-r30"
+  }
+}
