@@ -8,6 +8,8 @@
 #include <C2ComponentFactory.h>
 #include <util/C2InterfaceHelper.h>
 
+#include "HostDecoder.h"
+
 namespace android {
 
 constexpr char kBaconAv1DecName[] = "c2.bacon.av1.decoder";
@@ -29,7 +31,19 @@ class C2BaconAv1Dec : public SimpleC2Component {
     c2_status_t drain(uint32_t drainMode, const std::shared_ptr<C2BlockPool>& pool) override;
 
   private:
+    // outputPictures hands out the pictures that the host has ready: each
+    // to the work it came from (by its frame index).
+    void outputPictures(const std::unique_ptr<C2Work>& work, const std::shared_ptr<C2BlockPool>& pool);
+    bool outputPicture(const HostDecoder::Picture& pic, const std::unique_ptr<C2Work>& work,
+                       const std::shared_ptr<C2BlockPool>& pool);
+    c2_status_t drainInternal(uint32_t drainMode, const std::shared_ptr<C2BlockPool>& pool,
+                              const std::unique_ptr<C2Work>& work);
+
     std::shared_ptr<IntfImpl> mIntf;
+    HostDecoder mHost{HostDecoder::kAV1};
+    uint32_t mWidth = 320, mHeight = 240;
+    bool mSignalledError = false;
+    bool mSignalledOutputEos = false;
 };
 
 // The factory of the component, whose parameters helper describes (the

@@ -239,24 +239,193 @@ C2BaconAv1Dec::C2BaconAv1Dec(const char* name, c2_node_id_t id,
 
 C2BaconAv1Dec::~C2BaconAv1Dec() { onRelease(); }
 
-c2_status_t C2BaconAv1Dec::onInit() { return C2_OK; }
+c2_status_t C2BaconAv1Dec::onInit() {
+    mSignalledError = mSignalledOutputEos = false;
+    return mHost.open(mWidth, mHeight) ? C2_OK : C2_CORRUPTED;
+}
 
-c2_status_t C2BaconAv1Dec::onStop() { return C2_OK; }
+c2_status_t C2BaconAv1Dec::onStop() {
+    mSignalledError = mSignalledOutputEos = false;
+    mHost.reset(mWidth, mHeight);
+    return C2_OK;
+}
 
-void C2BaconAv1Dec::onReset() {}
+void C2BaconAv1Dec::onReset() { (void)onStop(); }
 
-void C2BaconAv1Dec::onRelease() {}
+void C2BaconAv1Dec::onRelease() { mHost.close(); }
 
-c2_status_t C2BaconAv1Dec::onFlush_sm() { return C2_OK; }
+c2_status_t C2BaconAv1Dec::onFlush_sm() {
+    // What the host holds belongs to the works that are flushed.
+    mHost.reset(mWidth, mHeight);
+    mSignalledError = mSignalledOutputEos = false;
+    return C2_OK;
+}
 
-void C2BaconAv1Dec::process(const std::unique_ptr<C2Work>& work, const std::shared_ptr<C2BlockPool>&) {
-    // Decoding on the host comes next: no pictures yet.
-    ALOGW("no decoding yet");
-    work->result = C2_OMITTED;
+namespace {
+
+void fillEmptyWork(const std::unique_ptr<C2Work>& work) {
+    uint32_t flags = 0;
+    if (work->input.flags & C2FrameData::FLAG_END_OF_STREAM) flags |= C2FrameData::FLAG_END_OF_STREAM;
+    work->worklets.front()->output.flags = (C2FrameData::flags_t)flags;
+    work->worklets.front()->output.buffers.clear();
+    work->worklets.front()->output.ordinal = work->input.ordinal;
     work->workletsProcessed = 1u;
 }
 
-c2_status_t C2BaconAv1Dec::drain(uint32_t, const std::shared_ptr<C2BlockPool>&) { return C2_OK; }
+// copyI420 copies a tightly packed I420 picture into a view, by its layout:
+// planes with their own row and column steps (YV12's, NV12's, any).
+void copyI420(C2GraphicView& view, const uint8_t* src, int w, int h) {
+    const C2PlanarLayout& layout = view.layout();
+    const uint8_t* srcPlane[3] = {src, src + w * h, src + w * h + (w / 2) * (h / 2)};
+    const int srcStride[3] = {w, w / 2, w / 2};
+    const int planeW[3] = {w, w / 2, w / 2};
+    const int planeH[3] = {h, h / 2, h / 2};
+    const int idx[3] = {C2PlanarLayout::PLANE_Y, C2PlanarLayout::PLANE_U, C2PlanarLayout::PLANE_V};
+    for (int p = 0; p < 3; p++) {
+        const C2PlaneInfo& info = layout.planes[idx[p]];
+        uint8_t* dst = const_cast<uint8_t*>(view.data()[idx[p]]);
+        const int32_t row = info.rowInc, col = info.colInc;
+        for (int y = 0; y < planeH[p]; y++) {
+            const uint8_t* s = srcPlane[p] + y * srcStride[p];
+            uint8_t* d = dst + y * row;
+            if (col == 1) {
+                memcpy(d, s, planeW[p]);
+            } else {
+                for (int x = 0; x < planeW[p]; x++) d[x * col] = s[x];
+            }
+        }
+    }
+}
+
+}  // namespace
+
+bool C2BaconAv1Dec::outputPicture(const HostDecoder::Picture& pic, const std::unique_ptr<C2Work>& work,
+                                  const std::shared_ptr<C2BlockPool>& pool) {
+    if (uint32_t(pic.width) != mWidth || uint32_t(pic.height) != mHeight) {
+        mWidth = pic.width;
+        mHeight = pic.height;
+        C2StreamPictureSizeInfo::output size(0u, mWidth, mHeight);
+        std::vector<std::unique_ptr<C2SettingResult>> failures;
+        if (mIntf->config({&size}, C2_MAY_BLOCK, &failures) != C2_OK) {
+            ALOGE("config of the picture size %ux%u failed", mWidth, mHeight);
+            mSignalledError = true;
+            if (work) {
+                work->result = C2_CORRUPTED;
+                work->workletsProcessed = 1u;
+            }
+            return false;
+        }
+        if (work) work->worklets.front()->output.configUpdate.push_back(C2Param::Copy(size));
+    }
+    std::shared_ptr<C2GraphicBlock> block;
+    // The flexible format: minigbm (with bacon's patch) makes it YV12 for
+    // the CPU and NV12 for the GPU and the display.
+    C2MemoryUsage usage = {C2MemoryUsage::CPU_READ, C2MemoryUsage::CPU_WRITE};
+    c2_status_t err = pool->fetchGraphicBlock(mWidth, mHeight, HAL_PIXEL_FORMAT_YCBCR_420_888, usage, &block);
+    if (err != C2_OK) {
+        ALOGE("fetchGraphicBlock %ux%u: %d", mWidth, mHeight, err);
+        if (work) work->result = err;
+        return false;
+    }
+    {
+        C2GraphicView view = block->map().get();
+        if (view.error()) {
+            ALOGE("map of the graphic block: %d", view.error());
+            if (work) work->result = C2_CORRUPTED;
+            return false;
+        }
+        copyI420(view, pic.i420, pic.width, pic.height);
+    }
+    std::shared_ptr<C2Buffer> buffer = createGraphicBuffer(std::move(block), C2Rect(mWidth, mHeight));
+    uint64_t index = pic.index;
+    auto fill = [buffer, index](const std::unique_ptr<C2Work>& w) {
+        uint32_t flags = 0;
+        if ((w->input.flags & C2FrameData::FLAG_END_OF_STREAM) && c2_cntr64_t(index) == w->input.ordinal.frameIndex) {
+            flags |= C2FrameData::FLAG_END_OF_STREAM;
+        }
+        w->worklets.front()->output.flags = (C2FrameData::flags_t)flags;
+        w->worklets.front()->output.buffers.clear();
+        w->worklets.front()->output.buffers.push_back(buffer);
+        w->worklets.front()->output.ordinal = w->input.ordinal;
+        w->workletsProcessed = 1u;
+    };
+    if (work && c2_cntr64_t(index) == work->input.ordinal.frameIndex) {
+        fill(work);
+    } else {
+        finish(index, fill);
+    }
+    return true;
+}
+
+void C2BaconAv1Dec::outputPictures(const std::unique_ptr<C2Work>& work,
+                                   const std::shared_ptr<C2BlockPool>& pool) {
+    HostDecoder::Picture pic;
+    while (mHost.picture(&pic)) {
+        if (!outputPicture(pic, work, pool)) return;
+    }
+}
+
+void C2BaconAv1Dec::process(const std::unique_ptr<C2Work>& work, const std::shared_ptr<C2BlockPool>& pool) {
+    work->result = C2_OK;
+    work->workletsProcessed = 0u;
+    work->worklets.front()->output.configUpdate.clear();
+    work->worklets.front()->output.flags = work->input.flags;
+    if (mSignalledError || mSignalledOutputEos) {
+        work->result = C2_BAD_VALUE;
+        return;
+    }
+    size_t inSize = 0;
+    C2ReadView view = mDummyReadView;
+    if (!work->input.buffers.empty()) {
+        view = work->input.buffers[0]->data().linearBlocks().front().map().get();
+        inSize = view.capacity();
+        if (inSize && view.error()) {
+            ALOGE("map of the input: %d", view.error());
+            work->result = C2_CORRUPTED;
+            return;
+        }
+    }
+    const bool eos = (work->input.flags & C2FrameData::FLAG_END_OF_STREAM) != 0;
+    // The codec config (av1C) is not for the host: the sequence header is
+    // in the temporal units too.
+    if (work->input.flags & C2FrameData::FLAG_CODEC_CONFIG) {
+        fillEmptyWork(work);
+        return;
+    }
+    if (inSize) {
+        if (!mHost.open(mWidth, mHeight) ||
+            !mHost.decode(view.data(), inSize, work->input.ordinal.frameIndex.peeku())) {
+            ALOGE("the host did not take a temporal unit of %zu bytes", inSize);
+            mSignalledError = true;
+            work->result = C2_CORRUPTED;
+            work->workletsProcessed = 1u;
+            return;
+        }
+    }
+    outputPictures(work, pool);
+    if (eos) {
+        drainInternal(DRAIN_COMPONENT_WITH_EOS, pool, work);
+        mSignalledOutputEos = true;
+    } else if (!inSize) {
+        fillEmptyWork(work);
+    }
+}
+
+c2_status_t C2BaconAv1Dec::drainInternal(uint32_t drainMode, const std::shared_ptr<C2BlockPool>& pool,
+                                         const std::unique_ptr<C2Work>& work) {
+    if (drainMode == NO_DRAIN) return C2_OK;
+    if (drainMode == DRAIN_CHAIN) return C2_OMITTED;
+    mHost.flush();
+    outputPictures(work, pool);
+    if (drainMode == DRAIN_COMPONENT_WITH_EOS && work && work->workletsProcessed == 0u) {
+        fillEmptyWork(work);
+    }
+    return C2_OK;
+}
+
+c2_status_t C2BaconAv1Dec::drain(uint32_t drainMode, const std::shared_ptr<C2BlockPool>& pool) {
+    return drainInternal(drainMode, pool, nullptr);
+}
 
 namespace {
 
