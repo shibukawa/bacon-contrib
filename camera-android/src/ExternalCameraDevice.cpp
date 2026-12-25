@@ -1,4 +1,5 @@
-// bacon: AOSP's, with the lens facing of bacon's cameras (initCameraCharacteristics).
+// bacon: AOSP's, with the lens facing and sensor orientation of bacon's cameras
+// (initCameraCharacteristics).
 /*
  * Copyright (C) 2022 The Android Open Source Project
  *
@@ -297,6 +298,13 @@ status_t ExternalCameraDevice::initCameraCharacteristics() {
             if (bus == "bacon:front") facing = ANDROID_LENS_FACING_FRONT;
             if (bus == "bacon:back") facing = ANDROID_LENS_FACING_BACK;
             mCameraCharacteristics.update(ANDROID_LENS_FACING, &facing, 1);
+            // A phone's sensor, as bacon turns the frames: the back one's 90
+            // degrees, the front one's 270 (apps turn them back for a
+            // portrait screen).
+            if (facing != ANDROID_LENS_FACING_EXTERNAL) {
+                const int32_t orientation = facing == ANDROID_LENS_FACING_BACK ? 90 : 270;
+                mCameraCharacteristics.update(ANDROID_SENSOR_ORIENTATION, &orientation, 1);
+            }
         }
     }
 
