@@ -15,6 +15,7 @@ calling process, without a render server:
 | `0004-windows.patch` | [virtx](https://github.com/brekkylab/virtx), Apache-2.0 |
 | `1000-blob-gone-callback.patch` | this repository, Apache-2.0: tells the caller before GPU memory that a guest has mapped is freed |
 | `1001-windows-screen-buffers.patch` | this repository, Apache-2.0: Android guests' window buffers (emulated dma-bufs) in Vulkan memory the caller allocated and exports as Win32 handles, `virgl_renderer_resource_import_win32()`; with it the guest's Venus has swapchains. Also two-plane YUV (NV12) images with the host's own linear layout, for Android's video frames |
+| `1002-windows-adreno-shared-memory.patch` | this repository, Apache-2.0: imports of that memory that do not stop the whole GPU with the Adreno X2-45's driver. An import waits for the work of the other devices that have the memory, and an import is freed only once no other import of the memory is in use |
 
 The DLL needs Windows 10 or later and `vulkan-1.dll`, which GPU drivers
 install. Load it at run time; loading fails on a machine without Vulkan.

@@ -1,0 +1,456 @@
+Subject: windows: imports of the embedder's memory that do not stop the GPU
+
+With the Adreno X2-45's Windows driver (32.0.152.4), two things that Android
+does with its window buffers stop the whole GPU for good: every queue of every
+process waits, with the GPU idle, no TDR and no device lost, until the
+processes go. Each can be shown without Android, with devices of one process
+on memory allocated and exported as an OPAQUE_WIN32 handle:
+
+- one device imports the memory while the work of another device on it runs
+  (SurfaceFlinger takes an app's buffer as the app draws its next frame);
+- one device frees its import while another device has the memory imported
+  too and goes on using it (an app lets a buffer go that SurfaceFlinger
+  shows). Waiting for the other's work before the free does not help.
+
+So vkr keeps every import of the embedder's memory (virgl_renderer_resource_
+import_win32) in one list, with the imports of the same memory together:
+each context has its own Win32 handle of it and each guest import its own
+resource, so the handles' objects are compared (CompareObjectHandles).
+
+- Before an import, the work of the devices that have the memory imported is
+  waited for (at most a second), and no work is submitted until the import
+  is done: submits hold a lock shared, imports exclusive. A device being
+  destroyed holds it shared until its work is done.
+- An import is freed only once no other import of the same memory is in
+  use; until then it is kept, unused. When its device goes first,
+  vkDestroyDevice takes it, which does no harm.
+
+Written for bacon, Apache License 2.0.
+
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index f39169d..6d7edad 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -251,8 +251,10 @@ vkr_device_object_destroy(struct vkr_context *ctx,
+       case VK_OBJECT_TYPE_DEVICE_MEMORY:
+ #ifdef _WIN32
+          virgl_blob_gone(((struct vkr_device_memory *)obj)->map_ptr);
+-#endif
++         vkr_device_memory_free_driver_handle((struct vkr_device_memory *)obj);
++#else
+          vk->FreeMemory(device, obj->handle.device_memory, NULL);
++#endif
+          break;
+       case VK_OBJECT_TYPE_BUFFER:
+          vk->DestroyBuffer(device, obj->handle.buffer, NULL);
+@@ -351,12 +353,20 @@ vkr_device_destroy(struct vkr_context *ctx, struct vkr_device *dev, bool destroy
+    if (!list_is_empty(&dev->objects))
+       vkr_log("destroying device with valid objects");
+ 
++#ifdef _WIN32
++   /* its work done before any import of memory that it has (vkr_win32_import_begin) */
++   vkr_win32_submit_begin();
++   dev->win32_dying = true;
++#endif
+    /* only wait if on workder thread to prepare for vk obj cleanup */
+    if (ctx->on_worker_thread) {
+       VkResult result = vk->DeviceWaitIdle(device);
+       if (result != VK_SUCCESS)
+          vkr_log("vkDeviceWaitIdle(%p) failed(%d)", dev, (int32_t)result);
+    }
++#ifdef _WIN32
++   vkr_win32_submit_end();
++#endif
+ 
+    if (!list_is_empty(&dev->objects)) {
+       list_for_each_entry_safe (struct vkr_object, obj, &dev->objects, track_head)
+@@ -365,6 +375,11 @@ vkr_device_destroy(struct vkr_context *ctx, struct vkr_device *dev, bool destroy
+ 
+    mtx_destroy(&dev->object_mutex);
+ 
++#ifdef _WIN32
++   /* its imports still kept for others are vkDestroyDevice's (vkr_win32_import_release) */
++   vkr_device_forget_win32_imports(dev);
++#endif
++
+    list_for_each_entry_safe (struct vkr_queue, queue, &dev->queues, base.track_head)
+       vkr_queue_destroy(ctx, queue);
+ 
+diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
+index 28ceefe..7c47ae2 100644
+--- a/src/venus/vkr_device.h
++++ b/src/venus/vkr_device.h
+@@ -29,6 +29,11 @@ struct vkr_device {
+ 
+    /* set when EXT_external_memory_host is supported */
+    PFN_vkGetMemoryHostPointerPropertiesEXT GetMemoryHostPointerPropertiesEXT;
++
++#ifdef _WIN32
++   /* being destroyed: vkr_win32_import_begin leaves its queues alone */
++   bool win32_dying;
++#endif
+ };
+ VKR_DEFINE_OBJECT_CAST(device, VK_OBJECT_TYPE_DEVICE, VkDevice)
+ 
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index f5a01f7..fe57506 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -5,6 +5,11 @@
+ 
+ #include "vkr_device_memory.h"
+ 
++#ifdef _WIN32
++#include "vkr_device.h"
++#include "vkr_queue.h"
++#endif
++
+ #include <math.h>
+ #ifdef _WIN32
+ #include "win32_compat.h"
+@@ -26,6 +31,206 @@ struct vkr_import_memory_win32_handle_info {
+    void *handle;
+    const uint16_t *name;
+ };
++
++/* Every import of the embedder's memory, of all devices.
++ *
++ * With Adreno X2's driver (32.0.152.4), freeing one device's import of a memory that
++ * another device of the process has imported too, and then using the other's, stops
++ * the whole GPU for good: every queue of every process, with no TDR. Waiting first
++ * for the other devices' work does not help. So an import is freed only once no
++ * other import of the same memory is in use; until then it is kept, unused. When its
++ * device goes first, vkDestroyDevice takes it, which does no harm.
++ */
++struct vkr_win32_import {
++   struct list_head head;
++   struct vkr_device *device;
++   VkDeviceMemory handle;
++   /* the imports of one memory have the same group: each context has its own
++    * Win32 handle, and each import of the guest its own resource
++    */
++   HANDLE object;
++   uint64_t group;
++   bool unused;
++};
++
++static SRWLOCK win32_imports_lock = SRWLOCK_INIT;
++static struct list_head win32_imports = { &win32_imports, &win32_imports };
++static uint64_t win32_imports_groups;
++
++/* CompareObjectHandles, of kernelbase.dll (Windows 10), which the import libraries
++ * here do not have
++ */
++static BOOL
++vkr_same_object(HANDLE a, HANDLE b)
++{
++   typedef BOOL(WINAPI * compare_fn)(HANDLE, HANDLE);
++   static compare_fn compare;
++   if (!compare) {
++      HMODULE kernelbase = GetModuleHandleA("kernelbase.dll");
++      if (kernelbase)
++         compare = (compare_fn)(void (*)(void))GetProcAddress(kernelbase, "CompareObjectHandles");
++      if (!compare)
++         return FALSE;
++   }
++   return compare(a, b);
++}
++
++/* With the same driver, importing memory while the work of another device on it
++ * runs stops the whole GPU as well. So an import of the embedder's memory first
++ * waits for the work of the devices that have it imported, and no work is
++ * submitted meanwhile: submits hold the gate shared, imports exclusive.
++ */
++#define VKR_WIN32_IMPORT_WAIT_NS (1000ull * 1000 * 1000)
++static SRWLOCK win32_submit_gate = SRWLOCK_INIT;
++
++void
++vkr_win32_submit_begin(void)
++{
++   AcquireSRWLockShared(&win32_submit_gate);
++}
++
++void
++vkr_win32_submit_end(void)
++{
++   ReleaseSRWLockShared(&win32_submit_gate);
++}
++
++static void
++vkr_win32_wait_device(struct vkr_device *dev)
++{
++   struct vn_device_proc_table *vk = &dev->proc_table;
++   VkDevice device = dev->base.handle.device;
++   list_for_each_entry (struct vkr_queue, queue, &dev->queues, base.track_head) {
++      const VkFenceCreateInfo info = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
++      VkFence fence;
++      if (vk->CreateFence(device, &info, NULL, &fence) != VK_SUCCESS)
++         continue;
++      mtx_lock(&queue->vk_mutex);
++      const VkResult result = vk->QueueSubmit(queue->base.handle.queue, 0, NULL, fence);
++      mtx_unlock(&queue->vk_mutex);
++      if (result == VK_SUCCESS &&
++          vk->WaitForFences(device, 1, &fence, VK_TRUE, VKR_WIN32_IMPORT_WAIT_NS) != VK_SUCCESS)
++         vkr_log("importing memory that the work of a device may still use");
++      vk->DestroyFence(device, fence, NULL);
++   }
++}
++
++/* before an import: the entry for it, with the gate held until vkr_win32_import_end */
++static struct vkr_win32_import *
++vkr_win32_import_begin(struct vkr_device *dev, void *win32_handle)
++{
++   struct vkr_win32_import *imp = calloc(1, sizeof(*imp));
++   if (!imp)
++      return NULL;
++   /* kept for CompareObjectHandles: the resource's handle may go first */
++   if (!DuplicateHandle(GetCurrentProcess(), win32_handle, GetCurrentProcess(), &imp->object,
++                        0, FALSE, DUPLICATE_SAME_ACCESS)) {
++      free(imp);
++      return NULL;
++   }
++   imp->device = dev;
++
++   AcquireSRWLockExclusive(&win32_submit_gate);
++
++   struct vkr_device *users[64];
++   uint32_t user_count = 0;
++   AcquireSRWLockExclusive(&win32_imports_lock);
++   imp->group = ++win32_imports_groups;
++   list_for_each_entry (struct vkr_win32_import, other, &win32_imports, head) {
++      if (vkr_same_object(other->object, imp->object)) {
++         imp->group = other->group;
++         break;
++      }
++   }
++   list_for_each_entry (struct vkr_win32_import, other, &win32_imports, head) {
++      if (other->group != imp->group || other->unused || other->device->win32_dying)
++         continue;
++      bool listed = false;
++      for (uint32_t i = 0; i < user_count; i++)
++         listed |= users[i] == other->device;
++      if (!listed && user_count < ARRAY_SIZE(users))
++         users[user_count++] = other->device;
++   }
++   ReleaseSRWLockExclusive(&win32_imports_lock);
++
++   for (uint32_t i = 0; i < user_count; i++)
++      vkr_win32_wait_device(users[i]);
++   return imp;
++}
++
++/* after it: handle is the import, or VK_NULL_HANDLE if it failed */
++static void
++vkr_win32_import_end(struct vkr_win32_import *imp, VkDeviceMemory handle)
++{
++   if (handle != VK_NULL_HANDLE) {
++      imp->handle = handle;
++      AcquireSRWLockExclusive(&win32_imports_lock);
++      list_addtail(&imp->head, &win32_imports);
++      ReleaseSRWLockExclusive(&win32_imports_lock);
++   } else {
++      CloseHandle(imp->object);
++      free(imp);
++   }
++   ReleaseSRWLockExclusive(&win32_submit_gate);
++}
++
++static void
++vkr_win32_import_free(struct vkr_win32_import *imp)
++{
++   list_del(&imp->head);
++   CloseHandle(imp->object);
++   free(imp);
++}
++
++/* the import is no longer used: frees it, and the others of its memory, if none is */
++static void
++vkr_win32_import_release(struct vkr_win32_import *imp)
++{
++   AcquireSRWLockExclusive(&win32_imports_lock);
++   imp->unused = true;
++
++   bool in_use = false;
++   list_for_each_entry (struct vkr_win32_import, other, &win32_imports, head) {
++      if (other->group == imp->group && !other->unused) {
++         in_use = true;
++         break;
++      }
++   }
++   if (!in_use) {
++      const uint64_t group = imp->group;
++      list_for_each_entry_safe (struct vkr_win32_import, other, &win32_imports, head) {
++         if (other->group != group)
++            continue;
++         struct vkr_device *dev = other->device;
++         dev->proc_table.FreeMemory(dev->base.handle.device, other->handle, NULL);
++         vkr_win32_import_free(other);
++      }
++   }
++   ReleaseSRWLockExclusive(&win32_imports_lock);
++}
++
++void
++vkr_device_forget_win32_imports(struct vkr_device *dev)
++{
++   AcquireSRWLockExclusive(&win32_imports_lock);
++   list_for_each_entry_safe (struct vkr_win32_import, imp, &win32_imports, head) {
++      if (imp->device == dev)
++         vkr_win32_import_free(imp);
++   }
++   ReleaseSRWLockExclusive(&win32_imports_lock);
++}
++
++void
++vkr_device_memory_free_driver_handle(struct vkr_device_memory *mem)
++{
++   if (mem->win32_import) {
++      vkr_win32_import_release(mem->win32_import);
++      mem->win32_import = NULL;
++      return;
++   }
++   struct vkr_device *dev = mem->device;
++   dev->proc_table.FreeMemory(dev->base.handle.device, mem->base.handle.device_memory, NULL);
++}
+ #endif
+ 
+ #include "vkr_device_memory_gen.h"
+@@ -731,7 +936,16 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+          return;
+    }
+ 
++#ifdef _WIN32
++   struct vkr_win32_import *win32_import = NULL;
++   if (blob_info.win32.handle)
++      win32_import = vkr_win32_import_begin(dev, blob_info.win32.handle);
++#endif
+    struct vkr_device_memory *mem = vkr_device_memory_create_and_add(ctx, args);
++#ifdef _WIN32
++   if (win32_import)
++      vkr_win32_import_end(win32_import, mem ? mem->base.handle.device_memory : VK_NULL_HANDLE);
++#endif
+    if (!mem) {
+       if (blob_info.fd.fd >= 0)
+          close(blob_info.fd.fd);
+@@ -752,6 +966,9 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+    mem->shm = blob_info.shm;
+    mem->allocation_size = alloc_info->allocationSize;
+    mem->memory_type_index = alloc_info->memoryTypeIndex;
++#ifdef _WIN32
++   mem->win32_import = win32_import;
++#endif
+ }
+ 
+ static void
+@@ -775,7 +992,11 @@ vkr_dispatch_vkFreeMemory(struct vn_dispatch_context *dispatch,
+    /* The driver may reference the shm pages until the VkDeviceMemory is
+     * freed, so free the driver handle before releasing the backing.
+     */
++#ifdef _WIN32
++   vkr_device_memory_free_driver_handle(mem);
++#else
+    vkr_device_memory_destroy_driver_handle(ctx, args);
++#endif
+    vkr_device_memory_release(mem);
+    vkr_device_remove_object(ctx, dev, &mem->base);
+ }
+diff --git a/src/venus/vkr_device_memory.h b/src/venus/vkr_device_memory.h
+index 599e634..06128d6 100644
+--- a/src/venus/vkr_device_memory.h
++++ b/src/venus/vkr_device_memory.h
+@@ -37,6 +37,8 @@ struct vkr_device_memory {
+ #ifdef _WIN32
+    /* what vkMapMemory gave for the blob, if exported */
+    void *map_ptr;
++   /* if imported from the embedder's memory: its entry among all such imports */
++   struct vkr_win32_import *win32_import;
+ #endif
+ };
+ VKR_DEFINE_OBJECT_CAST(device_memory, VK_OBJECT_TYPE_DEVICE_MEMORY, VkDeviceMemory)
+@@ -47,6 +49,20 @@ vkr_context_init_device_memory_dispatch(struct vkr_context *ctx);
+ void
+ vkr_device_memory_release(struct vkr_device_memory *mem);
+ 
++#ifdef _WIN32
++void
++vkr_device_memory_free_driver_handle(struct vkr_device_memory *mem);
++
++void
++vkr_device_forget_win32_imports(struct vkr_device *dev);
++
++void
++vkr_win32_submit_begin(void);
++
++void
++vkr_win32_submit_end(void);
++#endif
++
+ bool
+ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+                               uint64_t blob_size,
+diff --git a/src/venus/vkr_queue.c b/src/venus/vkr_queue.c
+index fdf0cab..78db658 100644
+--- a/src/venus/vkr_queue.c
++++ b/src/venus/vkr_queue.c
+@@ -15,6 +15,10 @@
+ #include "vkr_physical_device.h"
+ #include "vkr_queue_gen.h"
+ 
++#ifdef _WIN32
++#include "vkr_device_memory.h"
++#endif
++
+ static struct vkr_queue_sync *
+ vkr_device_alloc_queue_sync(struct vkr_device *dev,
+                             uint32_t fence_flags,
+@@ -378,10 +382,16 @@ vkr_dispatch_vkQueueSubmit(UNUSED struct vn_dispatch_context *dispatch,
+ 
+    vn_replace_vkQueueSubmit_args_handle(args);
+ 
++#ifdef _WIN32
++   vkr_win32_submit_begin();
++#endif
+    mtx_lock(&queue->vk_mutex);
+    args->ret =
+       vk->QueueSubmit(args->queue, args->submitCount, args->pSubmits, args->fence);
+    mtx_unlock(&queue->vk_mutex);
++#ifdef _WIN32
++   vkr_win32_submit_end();
++#endif
+ }
+ 
+ static void
+@@ -394,10 +404,16 @@ vkr_dispatch_vkQueueBindSparse(UNUSED struct vn_dispatch_context *dispatch,
+ 
+    vn_replace_vkQueueBindSparse_args_handle(args);
+ 
++#ifdef _WIN32
++   vkr_win32_submit_begin();
++#endif
+    mtx_lock(&queue->vk_mutex);
+    args->ret =
+       vk->QueueBindSparse(args->queue, args->bindInfoCount, args->pBindInfo, args->fence);
+    mtx_unlock(&queue->vk_mutex);
++#ifdef _WIN32
++   vkr_win32_submit_end();
++#endif
+ }
+ 
+ static void
+@@ -419,10 +435,16 @@ vkr_dispatch_vkQueueSubmit2(UNUSED struct vn_dispatch_context *dispatch,
+ 
+    vn_replace_vkQueueSubmit2_args_handle(args);
+ 
++#ifdef _WIN32
++   vkr_win32_submit_begin();
++#endif
+    mtx_lock(&queue->vk_mutex);
+    args->ret =
+       vk->QueueSubmit2(args->queue, args->submitCount, args->pSubmits, args->fence);
+    mtx_unlock(&queue->vk_mutex);
++#ifdef _WIN32
++   vkr_win32_submit_end();
++#endif
+ }
+ 
+ static void
