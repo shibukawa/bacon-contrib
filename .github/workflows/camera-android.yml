@@ -49,6 +49,9 @@ jobs:
   build:
     needs: key
     if: needs.key.outputs.exists != 'true'
+    strategy:
+      matrix:
+        arch: [arm64, x86_64]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -63,10 +66,11 @@ jobs:
       - name: Build
         env:
           VERSION: ${{ needs.key.outputs.version }}
-        run: sh camera-android/build.sh "$VERSION"
+          ARCH: ${{ matrix.arch }}
+        run: sh camera-android/build.sh "$VERSION" "$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: camera-android
+          name: camera-android-${{ matrix.arch }}
           path: dist/
           if-no-files-found: error
 
@@ -102,5 +106,5 @@ jobs:
           sha256sum -- *.tar.gz | tee SHA256SUMS
           # The files go into a draft first: a published release is immutable. Not
           # "Latest": that is the releases of the other directories too.
-          gh release create "$TAG" --target "$SHA" --draft --latest=false --title "$TAG" --notes "AOSP's external camera provider for Android 14 on arm64 (android.hardware.camera.provider-V1-external-service-bacon), for bacon's Android images. Built from $SHA. Verify with \`gh attestation verify FILE -R $GH_REPO\`." -- *.tar.gz SHA256SUMS
+          gh release create "$TAG" --target "$SHA" --draft --latest=false --title "$TAG" --notes "AOSP's external camera provider for Android 14 on arm64 and x86_64 (android.hardware.camera.provider-V1-external-service-bacon), for bacon's Android images. Built from $SHA. Verify with \`gh attestation verify FILE -R $GH_REPO\`." -- *.tar.gz SHA256SUMS
           gh release edit "$TAG" --draft=false --latest=false
