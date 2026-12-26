@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds bacon's Codec2 HAL for Android 14 on arm64: the service
+# Builds bacon's Codec2 HAL for Android 14 on arm64 or x86_64: the service
 # android.hardware.media.c2@1.2-service-bacon (IComponentStore/default1) with
 # its components (c2.bacon.av1.decoder), whose pictures bacon decodes on the
 # host's hardware. No Android tree is needed: the AOSP headers it takes are
@@ -9,15 +9,22 @@
 # Needs: Linux on x86-64 (the NDK's toolchain), curl, unzip; or NDK=DIR, an
 # NDK of any host.
 #
-#   codec2-android/build.sh [PACKAGE_VERSION]
+#   codec2-android/build.sh [PACKAGE_VERSION [ARCH]]
 #
-# Writes dist/codec2-android-<package version>-arm64/ and a tar.gz of it,
+# ARCH is arm64 (the default) or x86_64. Writes
+# dist/codec2-android-<package version>-<arch>/ and a tar.gz of it,
 # laid out as the files go into the image's vendor partition.
 set -eu
 version=${1:-dev}
+arch=${2:-arm64}
+case $arch in
+arm64) triple=aarch64-linux-android ;;
+x86_64) triple=x86_64-linux-android ;;
+*) echo "ARCH is arm64 or x86_64, not $arch" >&2; exit 2 ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
-work=$root/build/codec2-android
+work=$root/build/codec2-android-$arch
 A=$here/aosp
 
 json() { python3 -c 'import json,sys
@@ -38,7 +45,7 @@ if [ -z "${NDK:-}" ]; then
 fi
 bin=$(echo "$NDK"/toolchains/llvm/prebuilt/*/bin)
 sysroot=$(dirname "$bin")/sysroot
-target=aarch64-linux-android$(json sdk)
+target=$triple$(json sdk)
 cc="$bin/clang --target=$target --sysroot=$sysroot"
 "$bin/clang" --version | head -1
 echo "::endgroup::"
@@ -94,7 +101,7 @@ $cc -fuse-ld=lld -nostdlib++ -pie -o "$work/$svc" "$work"/obj/*.o -L"$work/stubs
 "$bin/llvm-strip" "$work/$svc"
 echo "::endgroup::"
 
-name=codec2-android-$version-arm64
+name=codec2-android-$version-$arch
 pkg=$root/dist/$name
 rm -rf "$pkg"
 mkdir -p "$pkg/bin/hw" "$pkg/etc/init" "$pkg/etc/vintf/manifest" "$pkg/licenses"

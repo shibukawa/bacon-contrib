@@ -1,6 +1,6 @@
 # codec2-android
 
-bacon's Codec2 HAL for Android 14 (arm64): `android.hardware.media.c2@1.2-service-bacon`,
+bacon's Codec2 HAL for Android 14 (arm64 and x86_64): `android.hardware.media.c2@1.2-service-bacon`,
 registered as `IComponentStore/default1` (the framework takes `default[0-9]*`),
 with codecs that bacon runs on the host's hardware (VideoToolbox on macOS,
 through hwmediacodec), reached through `/dev/goldfish_address_space`:
@@ -35,7 +35,7 @@ in the guest, to check them:
     $NDK/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android29-clang -O2 -o encprobe tools/encprobe.c -lmediandk
     encprobe c2.bacon.hevc.encoder video/hevc 1280 720 120 /data/local/tmp/out.h265 i420
 
-    codec2-android/build.sh [VERSION]    # dist/codec2-android-VERSION-arm64.tar.gz
+    codec2-android/build.sh [VERSION [ARCH]]    # dist/codec2-android-VERSION-ARCH.tar.gz (arm64, x86_64)
 
 The package is laid out as the files go into the vendor partition:
 `bin/hw/` (the service, label `mediacodec_exec`), `etc/init/` (its rc),
