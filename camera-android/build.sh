@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds AOSP's external camera provider (the AIDL one of Android 14:
 # hardware/interfaces/camera/provider/default, device/default, common/default)
-# for arm64 as android.hardware.camera.provider-V1-external-service-bacon,
+# for arm64 or x86_64 as android.hardware.camera.provider-V1-external-service-bacon,
 # which takes the V4L2 cameras that bacon gives the guest (/dev/video0..7).
 # No Android tree is needed: the AOSP sources and headers it takes, and the
 # C++ of the AIDL and HIDL interfaces that AOSP's build generates, are in
@@ -11,15 +11,22 @@
 # Needs: Linux on x86-64 (the NDK's toolchain), curl, unzip; or NDK=DIR, an
 # NDK of any host.
 #
-#   camera-android/build.sh [PACKAGE_VERSION]
+#   camera-android/build.sh [PACKAGE_VERSION [ARCH]]
 #
-# Writes dist/camera-android-<package version>-arm64/ and a tar.gz of it,
+# ARCH is arm64 (the default) or x86_64. Writes
+# dist/camera-android-<package version>-<arch>/ and a tar.gz of it,
 # laid out as the files go into the image's vendor partition.
 set -eu
 version=${1:-dev}
+arch=${2:-arm64}
+case $arch in
+arm64) triple=aarch64-linux-android ;;
+x86_64) triple=x86_64-linux-android ;;
+*) echo "ARCH is arm64 or x86_64, not $arch" >&2; exit 2 ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
-work=$root/build/camera-android
+work=$root/build/camera-android-$arch
 A=$here/aosp
 
 json() { python3 -c 'import json,sys
@@ -40,7 +47,7 @@ if [ -z "${NDK:-}" ]; then
 fi
 bin=$(echo "$NDK"/toolchains/llvm/prebuilt/*/bin)
 sysroot=$(dirname "$bin")/sysroot
-target=aarch64-linux-android$(json sdk)
+target=$triple$(json sdk)
 cc="$bin/clang --target=$target --sysroot=$sysroot"
 "$bin/clang" --version | head -1
 echo "::endgroup::"
@@ -106,7 +113,7 @@ $cc -fuse-ld=lld -nostdlib++ -pie -o "$work/$svc" "$work"/obj/*.o -L"$work/stubs
 "$bin/llvm-readelf" -d "$work/$svc" | grep NEEDED
 echo "::endgroup::"
 
-name=camera-android-$version-arm64
+name=camera-android-$version-$arch
 pkg=$root/dist/$name
 rm -rf "$pkg"
 mkdir -p "$pkg/bin/hw" "$pkg/etc/init" "$pkg/etc/vintf/manifest" "$pkg/licenses"
