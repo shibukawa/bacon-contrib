@@ -400,7 +400,7 @@ index 863971b..f5a01f7 100644
  #ifdef __APPLE__
     if (physical_dev->EXT_external_memory_host) {
        const VkResult result = vkr_shm_get_host_ptr_info_from_allocation_info(
-@@ -816,6 +870,16 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
+@@ -816,6 +870,17 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
        args->pMemoryResourceProperties->memoryTypeBits = host_props.memoryTypeBits;
        break;
     }
@@ -412,6 +412,7 @@ index 863971b..f5a01f7 100644
 +      }
 +      /* an opaque handle is imported with the memory type it was allocated with */
 +      args->pMemoryResourceProperties->memoryTypeBits = 1u << res->memory_type_index;
++      args->ret = VK_SUCCESS;
 +      break;
 +#endif
     default:
