@@ -1,0 +1,7 @@
+F sync_fence_info
+F sync_fence_info_free
+F sync_file_info
+F sync_file_info_free
+F sync_merge
+F sync_pt_info
+F sync_wait

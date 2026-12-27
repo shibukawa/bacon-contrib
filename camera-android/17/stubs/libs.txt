@@ -1,0 +1,15 @@
+libc++.so
+libbinder_ndk.so
+libcamera_metadata.so
+libcutils.so
+libexif.so
+libfmq.so
+libhidlbase.so
+libjpeg.so
+libsync.so
+libtinyxml2.so
+libui.so
+libutils.so
+libyuv.so
+android.hardware.common-V2-ndk.so
+android.hardware.common.fmq-V1-ndk.so
