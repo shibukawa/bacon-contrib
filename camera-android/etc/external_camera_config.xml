@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The external camera provider's configuration
+     (android.hardware.camera.provider-V1-external-service-bacon). bacon's
+     cameras are /dev/video0..7 (Motion JPEG, up to 1920x1080); /dev/video10
+     and /dev/video11 are its codecs (memory to memory), not cameras. -->
+<ExternalCamera>
+    <Provider>
+        <ignore>
+            <id>10</id>
+            <id>11</id>
+        </ignore>
+    </Provider>
+    <Device>
+        <MaxJpegBufferSize bytes="3145728"/>
+        <NumVideoBuffers count="4"/>
+        <NumStillBuffers count="2"/>
+        <!-- Sizes up to each Limit take frame rates up to its fpsBound; a
+             size larger than all of them is not offered. -->
+        <FpsList>
+            <Limit width="1920" height="1080" fpsBound="30.0"/>
+        </FpsList>
+    </Device>
+</ExternalCamera>

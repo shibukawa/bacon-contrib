@@ -1,0 +1,14 @@
+# project paths (a directory ends with /)
+hardware/interfaces NOTICE camera/provider/default/ camera/device/default/ camera/common/default/ common/support/ camera/provider/aidl/aidl_api/ camera/device/aidl/aidl_api/ camera/metadata/aidl/aidl_api/ camera/common/aidl/aidl_api/ common/aidl/aidl_api/ common/fmq/aidl/aidl_api/ graphics/common/aidl/aidl_api/
+frameworks/native NOTICE libs/binder/ndk/include_ndk/ libs/binder/ndk/include_cpp/ libs/binder/ndk/include_platform/ libs/gralloc/types/include/ libs/nativewindow/include/ libs/nativebase/include/ libs/arect/include/ libs/ui/include/ libs/ui/include_types/ libs/ui/include_vndk/ libs/math/include/ headers/media_plugin/
+system/core libutils/include/ libutils/binder/include/ libcutils/include/ libsystem/include/ libsync/include/
+system/libbase NOTICE include/
+system/logging liblog/include/
+system/libfmq include/ base/
+system/libhidl NOTICE base/include/ transport/include/
+system/media NOTICE camera/include/ private/camera/include/
+hardware/libhardware NOTICE include/ include_all/ include_vendor/
+external/libexif NOTICE COPYING libexif/
+external/libjpeg-turbo LICENSE.md jpeglib.h jconfig.h jmorecfg.h
+external/libyuv include/ LICENSE PATENTS
+external/tinyxml2 LICENSE.txt tinyxml2.h
