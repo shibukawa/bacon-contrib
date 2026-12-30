@@ -46,6 +46,12 @@ fetch "$(json repository)" "$(json macos.commit)" "$src"
 # meson would fetch this one by tag.
 fetch "$(json venus_protocol.repository)" "$(json venus_protocol.commit)" \
 	"$src/subprojects/$(json venus_protocol.directory)"
+# Applied in order of name; one that does not apply stops the build.
+for p in "$here"/patches/macos/*.patch; do
+	[ -e "$p" ] || continue
+	echo "  $(basename "$p")"
+	git -C "$src" apply "$p"
+done
 curl -fsSL --retry 3 -o "$work/MoltenVK.tar" "$(json macos.moltenvk.url)"
 echo "$(json macos.moltenvk.sha256)  $work/MoltenVK.tar" | shasum -a 256 -c -
 mkdir "$work/moltenvk"

@@ -1,0 +1,702 @@
+Subject: venus: images with padded rows over Metal textures on macOS
+
+Android's gralloc pads every row to 64 pixels (a 720-pixel BGRA buffer has
+rows of 3072 bytes), and the guest's Venus gives that layout explicitly
+(VkImageDrmFormatModifierExplicitCreateInfoEXT). MoltenVK picks the rows of
+a linear image itself (2880 bytes there), so 0001 failed such images.
+
+Metal makes a texture over a buffer with any row pitch that is a multiple of
+minimumLinearTextureAlignmentForPixelFormat:, and MoltenVK takes a texture
+for an image (VK_EXT_metal_objects, VkImportMetalTextureInfoEXT), but only
+at vkCreateImage, before the memory, the shm behind the buffer, is known.
+So with emulate_dma_buf, where the explicit layout is not the host's:
+
+- vkCreateImage keeps the image it made as a stand-in, and records the
+  create info and the layout (vkr_image_padded); formats with no Metal pixel
+  format here, unaligned layouts, or images with more than one mip level or
+  layer still fail;
+- the layout queries tell the explicit layout, and the memory requirements
+  cover it (vkGetDevice* as well, from the create info);
+- vkAllocateMemory with the image dedicated and shm behind it (imported, or
+  host memory vkr allocates) makes an MTLBuffer over the mapping, an
+  MTLTexture over it with the explicit layout, and the real image over the
+  texture, which takes the place of the stand-in in the vkr_image: every
+  later command uses it. The memory stays host memory, which a texture-backed
+  image binds to (tried on MoltenVK 1.4.2 / Apple M3: the GPU writes rows of
+  3072 bytes and leaves the padding alone);
+- vkCreateDevice enables VK_EXT_metal_objects and
+  VK_EXT_external_memory_metal (without the latter MoltenVK crashes creating
+  the image), and gets the MTLDevice.
+
+Metal is called from C through objc_msgSend (-lobjc). Images whose explicit
+layout is the host's are as before.
+
+Written for bacon, Apache License 2.0.
+---
+diff --git a/meson.build b/meson.build
+index 7fb1405..23d6a22 100644
+--- a/meson.build
++++ b/meson.build
+@@ -424,6 +424,8 @@ if with_venus
+          dependencies : [
+             dependency('appleframeworks', modules: ['Metal'], required: true),
+             dependency('appleframeworks', modules: ['Foundation'], required: true),
++            # objc_msgSend, for the Metal textures of vkr_image_padded
++            cc.find_library('objc', required: true),
+          ],
+       )
+    endif
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index de33cd2..6e1c9c9 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -11,6 +11,7 @@
+ #include "vkr_context.h"
+ #include "vkr_descriptor_set.h"
+ #include "vkr_device_memory.h"
++#include "vkr_image.h"
+ #include "vkr_physical_device.h"
+ #include "vkr_queue.h"
+ 
+@@ -135,6 +136,7 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+    ext_count += physical_dev->KHR_external_memory_fd;
+    ext_count += physical_dev->EXT_external_memory_dma_buf;
+    ext_count += physical_dev->KHR_external_fence_fd;
++   ext_count += 2 * physical_dev->metal_texture_import;
+    /* emulate_dma_buf: the emulated extensions are stripped as well */
+    if (ext_count > args->pCreateInfo->enabledExtensionCount ||
+        physical_dev->emulate_dma_buf) {
+@@ -165,6 +167,11 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+          exts[ext_count++] = "VK_EXT_external_memory_dma_buf";
+       if (physical_dev->KHR_external_fence_fd)
+          exts[ext_count++] = "VK_KHR_external_fence_fd";
++      /* emulate_dma_buf: for images with padded rows (vkr_image_padded) */
++      if (physical_dev->metal_texture_import) {
++         exts[ext_count++] = "VK_EXT_metal_objects";
++         exts[ext_count++] = "VK_EXT_external_memory_metal";
++      }
+ 
+       ((VkDeviceCreateInfo *)args->pCreateInfo)->ppEnabledExtensionNames = exts;
+       ((VkDeviceCreateInfo *)args->pCreateInfo)->enabledExtensionCount = ext_count;
+@@ -199,6 +206,25 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+             dev->base.handle.device, "vkGetMemoryHostPointerPropertiesEXT");
+    }
+ 
++#ifdef __APPLE__
++   if (physical_dev->metal_texture_import) {
++      PFN_vkExportMetalObjectsEXT export_metal_objects =
++         (PFN_vkExportMetalObjectsEXT)vk->GetDeviceProcAddr(dev->base.handle.device,
++                                                            "vkExportMetalObjectsEXT");
++      VkExportMetalDeviceInfoEXT device_info = {
++         .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_DEVICE_INFO_EXT,
++      };
++      VkExportMetalObjectsInfoEXT objects_info = {
++         .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT,
++         .pNext = &device_info,
++      };
++      if (export_metal_objects) {
++         export_metal_objects(dev->base.handle.device, &objects_info);
++         dev->mtl_device = device_info.mtlDevice;
++      }
++   }
++#endif
++
+    free(exts);
+ 
+    args->ret = vkr_device_create_queues(ctx, dev, args->pCreateInfo->queueCreateInfoCount,
+@@ -312,6 +338,9 @@ vkr_device_object_destroy(struct vkr_context *ctx,
+ 
+    /* always cleanup vkr allocs */
+    switch (obj->type) {
++   case VK_OBJECT_TYPE_IMAGE:
++      vkr_image_release((struct vkr_image *)obj);
++      break;
+    case VK_OBJECT_TYPE_DEVICE_MEMORY:
+       vkr_device_memory_release((struct vkr_device_memory *)obj);
+       break;
+diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
+index 28ceefe..10626fc 100644
+--- a/src/venus/vkr_device.h
++++ b/src/venus/vkr_device.h
+@@ -29,6 +29,9 @@ struct vkr_device {
+ 
+    /* set when EXT_external_memory_host is supported */
+    PFN_vkGetMemoryHostPointerPropertiesEXT GetMemoryHostPointerPropertiesEXT;
++
++   /* id<MTLDevice> of the device, set with physical_device->metal_texture_import */
++   void *mtl_device;
+ };
+ VKR_DEFINE_OBJECT_CAST(device, VK_OBJECT_TYPE_DEVICE, VkDevice)
+ 
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index 7345b25..5825aa9 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -20,6 +20,7 @@
+ #include "vn_protocol_renderer_transport.h"
+ 
+ #include "vkr_device_memory_gen.h"
++#include "vkr_image.h"
+ #include "vkr_physical_device.h"
+ 
+ struct vkr_blob_mem_info {
+@@ -644,6 +645,19 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+       .fd = { .fd = -1 },
+       .udmabuf_fd = -1,
+    };
++
++   /* emulate_dma_buf: the dedicated image may be one with padded rows; read before
++    * the fixes below drop the dedicated info
++    */
++   const VkMemoryDedicatedAllocateInfo *dedicated_info =
++      vkr_find_struct(alloc_info->pNext, VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
++   struct vkr_image *padded_img =
++      dedicated_info && dedicated_info->image != VK_NULL_HANDLE
++         ? vkr_image_from_handle(dedicated_info->image)
++         : NULL;
++   if (padded_img && !padded_img->padded)
++      padded_img = NULL;
++
+    void *prev_of_res_info = vkr_find_prev_struct(
+       alloc_info, VK_STRUCTURE_TYPE_IMPORT_MEMORY_RESOURCE_INFO_MESA);
+    if (prev_of_res_info) {
+@@ -684,6 +698,22 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+          return;
+    }
+ 
++   /* emulate_dma_buf: with the shm mapped, the real image over it replaces the
++    * stand-in (before the handles in args are replaced)
++    */
++   if (padded_img) {
++      if (blob_info.shm) {
++         args->ret = vkr_image_realize_padded(dev, padded_img, blob_info.shm->ptr,
++                                              blob_info.shm->size);
++         if (args->ret != VK_SUCCESS) {
++            vkr_shm_destroy(blob_info.shm);
++            return;
++         }
++      } else {
++         vkr_log("padded image: its memory is no shm, rows stay as the host picks");
++      }
++   }
++
+    if (physical_dev->mem_type_spoof && alloc_info->memoryTypeIndex > 0)
+       alloc_info->memoryTypeIndex--;
+ 
+diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
+index e887800..eb8045c 100644
+--- a/src/venus/vkr_image.c
++++ b/src/venus/vkr_image.c
+@@ -65,6 +65,286 @@ vkr_image_fix_aspect(const struct vkr_device *dev, VkImageAspectFlags *aspect)
+       *aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+ }
+ 
++/* emulate_dma_buf: images with padded rows.
++ *
++ * Android's gralloc pads rows (to 64 pixels), and the guest gives that layout
++ * explicitly, but MoltenVK picks the rows of a linear image itself. Metal has
++ * textures over a buffer with any (aligned) row pitch, and MoltenVK takes such a
++ * texture for an image (VK_EXT_metal_objects), but only when the image is created,
++ * when the memory, the shm behind the buffer, is not known yet.
++ *
++ * So the image vkCreateImage makes is a stand-in: it answers the queries, with the
++ * explicit layout. When the dedicated memory of the image is allocated, the shm is
++ * mapped (vkr_device_memory.c), and vkr_image_realize_padded makes an MTLBuffer over
++ * it, an MTLTexture over that with the explicit layout, and the real image with the
++ * texture, which takes the place of the stand-in. The memory stays host memory: the
++ * real image is bound to it as any other.
++ */
++struct vkr_image_padded {
++   VkImageCreateInfo info; /* no pNext, no queue family indices */
++   VkExternalMemoryHandleTypeFlags handle_types;
++   VkSubresourceLayout layout;
++   unsigned long pixel_format; /* MTLPixelFormat */
++
++   void *ptr;     /* the mapping of the shm */
++   void *buffer;  /* id<MTLBuffer> over the shm */
++   void *texture; /* id<MTLTexture> over buffer, given to the real image */
++};
++
++static VkDeviceSize
++vkr_image_padded_size(const VkSubresourceLayout *layout, uint32_t height)
++{
++   return layout->offset + layout->rowPitch * height;
++}
++
++/* the layout queries tell the explicit layout */
++static void
++vkr_image_padded_get_layout(const VkSubresourceLayout *layout,
++                            uint32_t height,
++                            VkSubresourceLayout *out)
++{
++   *out = (VkSubresourceLayout){
++      .offset = layout->offset,
++      .size = layout->rowPitch * height,
++      .rowPitch = layout->rowPitch,
++      .arrayPitch = layout->rowPitch * height,
++      .depthPitch = layout->rowPitch * height,
++   };
++}
++
++/* the memory requirements cover the explicit layout */
++static void
++vkr_image_padded_fix_requirements(const VkSubresourceLayout *layout,
++                                  uint32_t height,
++                                  VkMemoryRequirements *reqs)
++{
++   const VkDeviceSize size =
++      align64(vkr_image_padded_size(layout, height), MAX2(reqs->alignment, 1));
++   reqs->size = MAX2(reqs->size, size);
++}
++
++#ifdef __APPLE__
++#include <objc/message.h>
++#include <objc/runtime.h>
++
++/* objc_msgSend, cast to the type of the method */
++#define VKR_MSG0(ret) ((ret(*)(void *, SEL))objc_msgSend)
++#define VKR_MSG(ret, ...) ((ret(*)(void *, SEL, __VA_ARGS__))objc_msgSend)
++#define VKR_SEL(name) sel_registerName(name)
++
++/* the MTLPixelFormat and the bytes per pixel of format, or 0 */
++static unsigned long
++vkr_image_mtl_pixel_format(VkFormat format, uint32_t *bpp)
++{
++   static const struct {
++      VkFormat format;
++      unsigned long mtl;
++      uint32_t bpp;
++   } formats[] = {
++      { VK_FORMAT_R8_UNORM, 10, 1 },                  /* R8Unorm */
++      { VK_FORMAT_R5G6B5_UNORM_PACK16, 40, 2 },       /* B5G6R5Unorm */
++      { VK_FORMAT_R8G8B8A8_UNORM, 70, 4 },            /* RGBA8Unorm */
++      { VK_FORMAT_R8G8B8A8_SRGB, 71, 4 },             /* RGBA8Unorm_sRGB */
++      { VK_FORMAT_B8G8R8A8_UNORM, 80, 4 },            /* BGRA8Unorm */
++      { VK_FORMAT_B8G8R8A8_SRGB, 81, 4 },             /* BGRA8Unorm_sRGB */
++      { VK_FORMAT_A2B10G10R10_UNORM_PACK32, 90, 4 },  /* RGB10A2Unorm */
++      { VK_FORMAT_R16G16B16A16_SFLOAT, 115, 8 },      /* RGBA16Float */
++   };
++   for (uint32_t i = 0; i < ARRAY_SIZE(formats); i++) {
++      if (formats[i].format == format) {
++         *bpp = formats[i].bpp;
++         return formats[i].mtl;
++      }
++   }
++   return 0;
++}
++
++static inline void
++vkr_objc_release(void *obj)
++{
++   if (obj)
++      VKR_MSG0(void)(obj, VKR_SEL("release"));
++}
++
++/* At vkCreateImage: whether the image with the explicit layout can be made over a
++ * texture, and if so, the record of it in img->padded.
++ */
++static bool
++vkr_image_init_padded(struct vkr_device *dev,
++                      struct vkr_image *img,
++                      const VkImageCreateInfo *info,
++                      const VkSubresourceLayout *layout)
++{
++   uint32_t bpp = 0;
++   const unsigned long pixel_format = vkr_image_mtl_pixel_format(info->format, &bpp);
++   if (!dev->mtl_device || !pixel_format || info->imageType != VK_IMAGE_TYPE_2D ||
++       info->extent.depth != 1 || info->mipLevels != 1 || info->arrayLayers != 1 ||
++       info->samples != VK_SAMPLE_COUNT_1_BIT ||
++       info->sharingMode != VK_SHARING_MODE_EXCLUSIVE ||
++       layout->rowPitch < (VkDeviceSize)info->extent.width * bpp)
++      return false;
++
++   const unsigned long alignment =
++      VKR_MSG(unsigned long, unsigned long)(dev->mtl_device,
++                                           VKR_SEL("minimumLinearTextureAlignmentForPixelFormat:"),
++                                           pixel_format);
++   if (!alignment || layout->rowPitch % alignment || layout->offset % alignment) {
++      vkr_log("padded image of format %d: rowPitch %" PRIu64 " and offset %" PRIu64
++              " must be multiples of %lu",
++              info->format, layout->rowPitch, layout->offset, alignment);
++      return false;
++   }
++
++   struct vkr_image_padded *padded = calloc(1, sizeof(*padded));
++   if (!padded)
++      return false;
++
++   const VkExternalMemoryImageCreateInfo *external_info =
++      vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
++   padded->info = *info;
++   padded->info.pNext = NULL;
++   padded->info.queueFamilyIndexCount = 0;
++   padded->info.pQueueFamilyIndices = NULL;
++   padded->handle_types = external_info ? external_info->handleTypes : 0;
++   padded->layout = *layout;
++   padded->pixel_format = pixel_format;
++   img->padded = padded;
++   return true;
++}
++
++VkResult
++vkr_image_realize_padded(struct vkr_device *dev,
++                         struct vkr_image *img,
++                         void *ptr,
++                         size_t size)
++{
++   struct vn_device_proc_table *vk = &dev->proc_table;
++   struct vkr_image_padded *padded = img->padded;
++   const VkImageCreateInfo *info = &padded->info;
++
++   /* the image is real already, over this memory or another */
++   if (padded->texture) {
++      if (padded->ptr == ptr)
++         return VK_SUCCESS;
++      vkr_log("padded image %ux%u: its texture is over other memory", info->extent.width,
++              info->extent.height);
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++   }
++
++   if (vkr_image_padded_size(&padded->layout, info->extent.height) > size) {
++      vkr_log("padded image %ux%u: rowPitch %" PRIu64 " offset %" PRIu64
++              " do not fit in %zu bytes of memory",
++              info->extent.width, info->extent.height, padded->layout.rowPitch,
++              padded->layout.offset, size);
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++   }
++
++   /* MTLResourceStorageModeShared; the shm outlives neither, see vkr_image_release */
++   void *buffer = VKR_MSG(void *, void *, unsigned long, unsigned long, void *)(
++      dev->mtl_device, VKR_SEL("newBufferWithBytesNoCopy:length:options:deallocator:"), ptr,
++      size, 0, NULL);
++
++   /* alloc/init rather than texture2DDescriptorWithPixelFormat:..., which would
++    * leave an autoreleased object on a thread with no pool
++    */
++   void *desc = VKR_MSG0(void *)((void *)objc_getClass("MTLTextureDescriptor"), VKR_SEL("alloc"));
++   desc = VKR_MSG0(void *)(desc, VKR_SEL("init"));
++   unsigned long usage = 0x1 | 0x4; /* ShaderRead | RenderTarget */
++   if (info->usage & VK_IMAGE_USAGE_STORAGE_BIT)
++      usage |= 0x2; /* ShaderWrite */
++   if (info->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)
++      usage |= 0x10; /* PixelFormatView */
++   void *texture = NULL;
++   if (buffer && desc) {
++      VKR_MSG(void, unsigned long)(desc, VKR_SEL("setPixelFormat:"), padded->pixel_format);
++      VKR_MSG(void, unsigned long)(desc, VKR_SEL("setWidth:"), info->extent.width);
++      VKR_MSG(void, unsigned long)(desc, VKR_SEL("setHeight:"), info->extent.height);
++      VKR_MSG(void, unsigned long)(desc, VKR_SEL("setUsage:"), usage);
++      VKR_MSG(void, unsigned long)(desc, VKR_SEL("setStorageMode:"), 0); /* Shared */
++      texture = VKR_MSG(void *, void *, unsigned long, unsigned long)(
++         buffer, VKR_SEL("newTextureWithDescriptor:offset:bytesPerRow:"), desc,
++         padded->layout.offset, padded->layout.rowPitch);
++   }
++   vkr_objc_release(desc);
++   if (!texture) {
++      vkr_log("padded image %ux%u: no Metal texture with rows of %" PRIu64 " bytes",
++              info->extent.width, info->extent.height, padded->layout.rowPitch);
++      vkr_objc_release(buffer);
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   }
++
++   /* the real image, over the texture */
++   VkImportMetalTextureInfoEXT texture_info = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_METAL_TEXTURE_INFO_EXT,
++      .plane = VK_IMAGE_ASPECT_PLANE_0_BIT,
++      .mtlTexture = texture,
++   };
++   VkExternalMemoryImageCreateInfo external_info = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++      .pNext = &texture_info,
++      .handleTypes = padded->handle_types,
++   };
++   VkImageCreateInfo create_info = *info;
++   create_info.pNext = padded->handle_types ? (void *)&external_info : (void *)&texture_info;
++   VkImage image;
++   const VkResult result =
++      vk->CreateImage(dev->base.handle.device, &create_info, NULL, &image);
++   if (result != VK_SUCCESS) {
++      vkr_log("padded image %ux%u: no image over the Metal texture (%d)",
++              info->extent.width, info->extent.height, result);
++      vkr_objc_release(texture);
++      vkr_objc_release(buffer);
++      return result;
++   }
++
++   /* the real image takes the place of the stand-in for every later command */
++   vk->DestroyImage(dev->base.handle.device, img->base.handle.image, NULL);
++   img->base.handle.image = image;
++   padded->ptr = ptr;
++   padded->buffer = buffer;
++   padded->texture = texture;
++   return VK_SUCCESS;
++}
++
++void
++vkr_image_release(struct vkr_image *img)
++{
++   /* after the image is destroyed; MoltenVK holds its own reference to the texture */
++   if (!img->padded)
++      return;
++   vkr_objc_release(img->padded->texture);
++   vkr_objc_release(img->padded->buffer);
++   free(img->padded);
++   img->padded = NULL;
++}
++
++#else /* __APPLE__ */
++
++static bool
++vkr_image_init_padded(UNUSED struct vkr_device *dev,
++                      UNUSED struct vkr_image *img,
++                      UNUSED const VkImageCreateInfo *info,
++                      UNUSED const VkSubresourceLayout *layout)
++{
++   return false;
++}
++
++VkResult
++vkr_image_realize_padded(UNUSED struct vkr_device *dev,
++                         UNUSED struct vkr_image *img,
++                         UNUSED void *ptr,
++                         UNUSED size_t size)
++{
++   return VK_ERROR_FEATURE_NOT_PRESENT;
++}
++
++void
++vkr_image_release(UNUSED struct vkr_image *img)
++{
++}
++
++#endif /* __APPLE__ */
++
+ static void
+ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+                            struct vn_command_vkCreateImage *args)
+@@ -113,6 +393,12 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+    vk->GetImageSubresourceLayout(dev->base.handle.device, img->base.handle.image, &subres,
+                                  &actual);
+    if (actual.rowPitch != layout.rowPitch || actual.offset != layout.offset) {
++      /* or, the image is made over a Metal texture with that layout once the memory
++       * is known, and this one stands in for it
++       */
++      if (vkr_image_init_padded(dev, img, args->pCreateInfo, &layout))
++         return;
++
+       vkr_log("linear image of format %d, %ux%u: rowPitch %" PRIu64 " offset %" PRIu64
+               ", but the explicit layout has %" PRIu64 " and %" PRIu64,
+               args->pCreateInfo->format, args->pCreateInfo->extent.width,
+@@ -128,7 +414,15 @@ static void
+ vkr_dispatch_vkDestroyImage(struct vn_dispatch_context *dispatch,
+                             struct vn_command_vkDestroyImage *args)
+ {
+-   vkr_image_destroy_and_remove(dispatch->data, args);
++   struct vkr_context *ctx = dispatch->data;
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   struct vkr_image *img = vkr_image_from_handle(args->image);
++   if (!img)
++      return;
++
++   vkr_image_destroy_driver_handle(ctx, args);
++   vkr_image_release(img);
++   vkr_device_remove_object(ctx, dev, &img->base);
+ }
+ 
+ static void
+@@ -139,8 +433,15 @@ vkr_dispatch_vkGetImageMemoryRequirements(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   const struct vkr_image *img = vkr_image_from_handle(args->image);
++
+    vn_replace_vkGetImageMemoryRequirements_args_handle(args);
+    vk->GetImageMemoryRequirements(args->device, args->image, args->pMemoryRequirements);
++   if (img->padded) {
++      vkr_image_padded_fix_requirements(&img->padded->layout,
++                                        img->padded->info.extent.height,
++                                        args->pMemoryRequirements);
++   }
+    vkr_physical_device_mem_type_spoof(dev->physical_device,
+                                       &args->pMemoryRequirements->memoryTypeBits);
+ }
+@@ -153,8 +454,15 @@ vkr_dispatch_vkGetImageMemoryRequirements2(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   const struct vkr_image *img = vkr_image_from_handle(args->pInfo->image);
++
+    vn_replace_vkGetImageMemoryRequirements2_args_handle(args);
+    vk->GetImageMemoryRequirements2(args->device, args->pInfo, args->pMemoryRequirements);
++   if (img->padded) {
++      vkr_image_padded_fix_requirements(&img->padded->layout,
++                                        img->padded->info.extent.height,
++                                        &args->pMemoryRequirements->memoryRequirements);
++   }
+    vkr_physical_device_mem_type_spoof(
+       dev->physical_device,
+       &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
+@@ -221,9 +529,15 @@ vkr_dispatch_vkGetImageSubresourceLayout(
+ 
+    vkr_image_fix_aspect(dev, &((VkImageSubresource *)args->pSubresource)->aspectMask);
+ 
++   const struct vkr_image *img = vkr_image_from_handle(args->image);
++
+    vn_replace_vkGetImageSubresourceLayout_args_handle(args);
+    vk->GetImageSubresourceLayout(args->device, args->image, args->pSubresource,
+                                  args->pLayout);
++   if (img->padded) {
++      vkr_image_padded_get_layout(&img->padded->layout, img->padded->info.extent.height,
++                                  args->pLayout);
++   }
+ }
+ 
+ static void
+@@ -237,9 +551,15 @@ vkr_dispatch_vkGetImageSubresourceLayout2(
+    vkr_image_fix_aspect(
+       dev, &((VkImageSubresource2 *)args->pSubresource)->imageSubresource.aspectMask);
+ 
++   const struct vkr_image *img = vkr_image_from_handle(args->image);
++
+    vn_replace_vkGetImageSubresourceLayout2_args_handle(args);
+    vk->GetImageSubresourceLayout2(args->device, args->image, args->pSubresource,
+                                   args->pLayout);
++   if (img->padded) {
++      vkr_image_padded_get_layout(&img->padded->layout, img->padded->info.extent.height,
++                                  &args->pLayout->subresourceLayout);
++   }
+ }
+ 
+ static void
+@@ -250,9 +570,9 @@ vkr_dispatch_vkGetDeviceImageSubresourceLayout(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   VkSubresourceLayout layout;
++   bool has_layout = false;
+    if (dev->physical_device->emulate_dma_buf) {
+-      VkSubresourceLayout layout;
+-      bool has_layout = false;
+       if (vkr_image_fix_create_info(dev->physical_device,
+                                     (VkImageCreateInfo *)args->pInfo->pCreateInfo, &layout,
+                                     &has_layout) != VK_SUCCESS) {
+@@ -266,6 +586,11 @@ vkr_dispatch_vkGetDeviceImageSubresourceLayout(
+ 
+    vn_replace_vkGetDeviceImageSubresourceLayout_args_handle(args);
+    vk->GetDeviceImageSubresourceLayout(args->device, args->pInfo, args->pLayout);
++   /* emulate_dma_buf: as for vkr_image_padded */
++   if (has_layout) {
++      vkr_image_padded_get_layout(&layout, args->pInfo->pCreateInfo->extent.height,
++                                  &args->pLayout->subresourceLayout);
++   }
+ }
+ 
+ static void
+@@ -340,9 +665,9 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   VkSubresourceLayout layout;
++   bool has_layout = false;
+    if (dev->physical_device->emulate_dma_buf) {
+-      VkSubresourceLayout layout;
+-      bool has_layout = false;
+       if (vkr_image_fix_create_info(dev->physical_device,
+                                     (VkImageCreateInfo *)args->pInfo->pCreateInfo, &layout,
+                                     &has_layout) != VK_SUCCESS) {
+@@ -355,6 +680,11 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+    vn_replace_vkGetDeviceImageMemoryRequirements_args_handle(args);
+    vk->GetDeviceImageMemoryRequirements(args->device, args->pInfo,
+                                         args->pMemoryRequirements);
++   /* emulate_dma_buf: as for vkr_image_padded */
++   if (has_layout) {
++      vkr_image_padded_fix_requirements(&layout, args->pInfo->pCreateInfo->extent.height,
++                                        &args->pMemoryRequirements->memoryRequirements);
++   }
+    vkr_physical_device_mem_type_spoof(
+       dev->physical_device,
+       &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
+diff --git a/src/venus/vkr_image.h b/src/venus/vkr_image.h
+index 70a9800..cb2e854 100644
+--- a/src/venus/vkr_image.h
++++ b/src/venus/vkr_image.h
+@@ -8,8 +8,13 @@
+ 
+ #include "vkr_common.h"
+ 
++struct vkr_image_padded;
++
+ struct vkr_image {
+    struct vkr_object base;
++
++   /* emulate_dma_buf: an explicit layout with rows the host would not pick */
++   struct vkr_image_padded *padded;
+ };
+ VKR_DEFINE_OBJECT_CAST(image, VK_OBJECT_TYPE_IMAGE, VkImage)
+ 
+@@ -33,6 +38,15 @@ VKR_DEFINE_OBJECT_CAST(sampler_ycbcr_conversion,
+ void
+ vkr_context_init_image_dispatch(struct vkr_context *ctx);
+ 
++VkResult
++vkr_image_realize_padded(struct vkr_device *dev,
++                         struct vkr_image *img,
++                         void *ptr,
++                         size_t size);
++
++void
++vkr_image_release(struct vkr_image *img);
++
+ void
+ vkr_context_init_image_view_dispatch(struct vkr_context *ctx);
+ 
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index aed76d6..549f521 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -324,6 +324,9 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+    }
+ 
+    uint32_t advertised_count = 0;
++#ifdef __APPLE__
++   bool metal_objects = false, external_memory_metal = false;
++#endif
+    for (uint32_t i = 0; i < count; i++) {
+       VkExtensionProperties *props = &exts[i];
+ 
+@@ -337,6 +340,12 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+          physical_dev->EXT_external_memory_host = true;
+       else if (!strcmp(props->extensionName, "VK_KHR_portability_subset"))
+          physical_dev->KHR_portability_subset = true;
++#ifdef __APPLE__
++      else if (!strcmp(props->extensionName, "VK_EXT_metal_objects"))
++         metal_objects = true;
++      else if (!strcmp(props->extensionName, "VK_EXT_external_memory_metal"))
++         external_memory_metal = true;
++#endif
+ 
+       if (vkr_heap_memory_percent > 0 &&
+           !strcmp(props->extensionName, "VK_EXT_memory_budget"))
+@@ -409,6 +418,7 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+                MIN2(props->specVersion, vkr_extension_get_spec_version(props->extensionName));
+          }
+          physical_dev->emulate_dma_buf = true;
++         physical_dev->metal_texture_import = metal_objects && external_memory_metal;
+       } else {
+          vkr_log("failed to emulate VK_EXT_external_memory_dma_buf");
+       }
+diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+index ca61c07..99425bc 100644
+--- a/src/venus/vkr_physical_device.h
++++ b/src/venus/vkr_physical_device.h
+@@ -35,6 +35,10 @@ struct vkr_physical_device {
+     * shm imported as host memory and linear tiling. See vkr_physical_device_init_extensions.
+     */
+    bool emulate_dma_buf;
++   /* VK_EXT_metal_objects and VK_EXT_external_memory_metal, both enabled with
++    * emulate_dma_buf for images with padded rows (see vkr_image_padded)
++    */
++   bool metal_texture_import;
+ 
+    VkPhysicalDeviceMemoryProperties memory_properties;
+    bool mem_type_spoof;

@@ -1,0 +1,877 @@
+Subject: venus: two-plane YUV (NV12) images over Metal textures on macOS
+
+Android's video frames from minigbm are NV12 (DRM_FORMAT_NV12, linear): one
+dma-buf, Y at offset 0 and CbCr interleaved at stride * height, both with
+rows of the stride. The guest's Venus imports such an AHardwareBuffer as a
+VK_FORMAT_G8_B8R8_2PLANE_420_UNORM image with an explicit layout of two
+planes (VkImageDrmFormatModifierExplicitCreateInfoEXT), not disjoint, into
+one dedicated memory, and samples it with a VkSamplerYcbcrConversion. 0001
+failed explicit layouts of more than one plane, and MoltenVK takes no
+explicit layout for planes at all.
+
+MoltenVK takes a Metal texture for each plane of an image
+(VkImportMetalTextureInfoEXT::plane), so with emulate_dma_buf such images go
+the way of the images with padded rows of 0003, always:
+
+- vkCreateImage keeps the linear image MoltenVK makes as a stand-in and
+  records the layouts of the planes; vkAllocateMemory over the shm makes one
+  MTLBuffer, an MTLTexture for each plane over it (Y: R8Unorm w x h, CbCr:
+  RG8Unorm w/2 x h/2, at their offsets and rows, which must be multiples of
+  minimumLinearTextureAlignmentForPixelFormat:, 16 on Apple M3), and the
+  real image over both;
+- MoltenVK 1.4.2 takes the format, extent and usage of the whole image from
+  each texture it is given, the last one winning, so plane 0 is chained
+  last (with plane 1 last, copies of the planes are of a quarter of them);
+- the layout queries tell the explicit layout of the plane asked for
+  (PLANE_i or MEMORY_PLANE_i, which becomes PLANE_i for the host), and the
+  memory requirements cover all the planes;
+- the DRM format modifier properties of a multi-planar format have its
+  planes as drmFormatModifierPlaneCount and the linear features without
+  DISJOINT; disjoint images with DRM format modifier tiling are not
+  supported.
+
+Tried on MoltenVK 1.4.2 / Apple M3, over shm imported as host memory, for
+1280x720 (rows of 1280 and 1344), 720x480 (rows of 768), 176x144, 1920x1080
+and 1920x1088: sampling through an RGB_IDENTITY conversion gives Y and CbCr
+of every pixel, and copies of both planes are exact. Other multi-planar
+formats (P010, 3-plane YV12, 4:2:2) with explicit layouts still fail.
+
+Written for bacon, Apache License 2.0.
+---
+diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
+index eb8045c..d3ee04f 100644
+--- a/src/venus/vkr_image.c
++++ b/src/venus/vkr_image.c
+@@ -8,15 +8,85 @@
+ #include "vkr_image_gen.h"
+ #include "vkr_physical_device.h"
+ 
++/* emulate_dma_buf: the multi-planar formats whose explicit layouts are emulated,
++ * with the Metal pixel format, the bytes per pixel and the subsampling of each
++ * plane (see vkr_image_padded)
++ */
++#define VKR_IMAGE_MAX_PLANES 3
++
++static const struct vkr_image_planar_format {
++   VkFormat format;
++   struct {
++      unsigned long mtl; /* MTLPixelFormat */
++      uint32_t bpp;
++      uint32_t div_x, div_y;
++   } planes[VKR_IMAGE_MAX_PLANES];
++} vkr_image_planar_formats[] = {
++   /* NV12: Y, then CbCr interleaved at half the width and height */
++   { VK_FORMAT_G8_B8R8_2PLANE_420_UNORM, { { 10, 1, 1, 1 },     /* R8Unorm */
++                                           { 30, 2, 2, 2 } } }, /* RG8Unorm */
++};
++
++static const struct vkr_image_planar_format *
++vkr_image_get_planar_format(VkFormat format)
++{
++   for (uint32_t i = 0; i < ARRAY_SIZE(vkr_image_planar_formats); i++) {
++      if (vkr_image_planar_formats[i].format == format)
++         return &vkr_image_planar_formats[i];
++   }
++   return NULL;
++}
++
++/* The extents of the planes of an image of format, and their count, which is 0
++ * for a multi-planar format whose explicit layouts are not emulated.
++ */
++static uint32_t
++vkr_image_get_plane_extents(VkFormat format, VkExtent3D extent, VkExtent2D *extents)
++{
++   const uint32_t plane_count = vkr_format_plane_count(format);
++   if (plane_count == 1) {
++      extents[0] = (VkExtent2D){ extent.width, extent.height };
++      return 1;
++   }
++
++   const struct vkr_image_planar_format *planar = vkr_image_get_planar_format(format);
++   if (!planar)
++      return 0;
++   for (uint32_t i = 0; i < plane_count; i++) {
++      extents[i] = (VkExtent2D){
++         DIV_ROUND_UP(extent.width, planar->planes[i].div_x),
++         DIV_ROUND_UP(extent.height, planar->planes[i].div_y),
++      };
++   }
++   return plane_count;
++}
++
++/* the plane an aspect is of: PLANE_i and MEMORY_PLANE_i are plane i */
++static uint32_t
++vkr_image_aspect_plane(VkImageAspectFlags aspect)
++{
++   switch (aspect) {
++   case VK_IMAGE_ASPECT_PLANE_1_BIT:
++   case VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT:
++      return 1;
++   case VK_IMAGE_ASPECT_PLANE_2_BIT:
++   case VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT:
++      return 2;
++   default:
++      return 0;
++   }
++}
++
+ /* emulate_dma_buf: DRM format modifier tiling becomes linear, the modifier structs
+- * are removed, and dma-buf becomes host memory. The explicit layout of the only
+- * plane, if one is given, is returned in layout for the caller to check.
++ * are removed, and dma-buf becomes host memory. The explicit layouts of the planes,
++ * if given, are returned in layouts (VKR_IMAGE_MAX_PLANES of them) and their count
++ * in layout_count (else 0) for the caller to check.
+  */
+ static VkResult
+ vkr_image_fix_create_info(const struct vkr_physical_device *physical_dev,
+                           VkImageCreateInfo *info,
+-                          VkSubresourceLayout *layout,
+-                          bool *has_layout)
++                          VkSubresourceLayout *layouts,
++                          uint32_t *layout_count)
+ {
+    VkExternalMemoryImageCreateInfo *external_info =
+       vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
+@@ -25,6 +95,7 @@ vkr_image_fix_create_info(const struct vkr_physical_device *physical_dev,
+          vkr_physical_device_fix_handle_types(physical_dev, external_info->handleTypes);
+    }
+ 
++   *layout_count = 0;
+    if (info->tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)
+       return VK_SUCCESS;
+    info->tiling = VK_IMAGE_TILING_LINEAR;
+@@ -41,31 +112,56 @@ vkr_image_fix_create_info(const struct vkr_physical_device *physical_dev,
+       const VkImageDrmFormatModifierExplicitCreateInfoEXT *explicit_info =
+          vkr_pnext_get_next(prev);
+       vkr_pnext_set_next(prev, explicit_info->pNext);
++      /* one plane, or the planes of a multi-planar format vkr makes over textures,
++       * all in one memory
++       */
++      VkExtent2D extents[VKR_IMAGE_MAX_PLANES];
++      const uint32_t plane_count =
++         vkr_image_get_plane_extents(info->format, info->extent, extents);
+       if (!vkr_drm_format_mod_is_linear(explicit_info->drmFormatModifier) ||
+-          explicit_info->drmFormatModifierPlaneCount != 1) {
+-         vkr_log("image with DRM format modifier 0x%" PRIx64 " and %u planes: only "
+-                 "linear with 1 plane is emulated",
+-                 explicit_info->drmFormatModifier,
+-                 explicit_info->drmFormatModifierPlaneCount);
++          explicit_info->drmFormatModifierPlaneCount != plane_count ||
++          (plane_count > 1 && (info->flags & VK_IMAGE_CREATE_DISJOINT_BIT))) {
++         vkr_log("image of format %d with DRM format modifier 0x%" PRIx64 ", %u planes%s: "
++                 "only linear with the planes of the format (%u) in one memory is emulated",
++                 info->format, explicit_info->drmFormatModifier,
++                 explicit_info->drmFormatModifierPlaneCount,
++                 info->flags & VK_IMAGE_CREATE_DISJOINT_BIT ? ", disjoint" : "",
++                 plane_count);
+          return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
+       }
+-      *layout = explicit_info->pPlaneLayouts[0];
+-      *has_layout = true;
++      memcpy(layouts, explicit_info->pPlaneLayouts, sizeof(*layouts) * plane_count);
++      *layout_count = plane_count;
+    }
+ 
+    return VK_SUCCESS;
+ }
+ 
+-/* emulate_dma_buf: the memory plane of a linear image is its color aspect */
++/* emulate_dma_buf: the memory planes of a linear image are its color aspect, or
++ * the planes of a multi-planar one
++ */
+ static inline void
+-vkr_image_fix_aspect(const struct vkr_device *dev, VkImageAspectFlags *aspect)
++vkr_image_fix_aspect(const struct vkr_device *dev,
++                     uint32_t plane_count,
++                     VkImageAspectFlags *aspect)
+ {
+-   if (dev->physical_device->emulate_dma_buf &&
+-       *aspect == VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT)
+-      *aspect = VK_IMAGE_ASPECT_COLOR_BIT;
++   if (!dev->physical_device->emulate_dma_buf)
++      return;
++   switch (*aspect) {
++   case VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT:
++      *aspect = plane_count > 1 ? VK_IMAGE_ASPECT_PLANE_0_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
++      break;
++   case VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT:
++      *aspect = VK_IMAGE_ASPECT_PLANE_1_BIT;
++      break;
++   case VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT:
++      *aspect = VK_IMAGE_ASPECT_PLANE_2_BIT;
++      break;
++   default:
++      break;
++   }
+ }
+ 
+-/* emulate_dma_buf: images with padded rows.
++/* emulate_dma_buf: images with padded rows, and multi-planar images.
+  *
+  * Android's gralloc pads rows (to 64 pixels), and the guest gives that layout
+  * explicitly, but MoltenVK picks the rows of a linear image itself. Metal has
+@@ -73,53 +169,77 @@ vkr_image_fix_aspect(const struct vkr_device *dev, VkImageAspectFlags *aspect)
+  * texture for an image (VK_EXT_metal_objects), but only when the image is created,
+  * when the memory, the shm behind the buffer, is not known yet.
+  *
++ * The same holds for the planes of a multi-planar (YCbCr) image, such as the NV12
++ * frames of video decoders: gralloc puts them in one buffer, at offsets and with
++ * rows of its own, and MoltenVK takes a texture for each plane. Those are always
++ * made over textures.
++ *
+  * So the image vkCreateImage makes is a stand-in: it answers the queries, with the
+- * explicit layout. When the dedicated memory of the image is allocated, the shm is
++ * explicit layouts. When the dedicated memory of the image is allocated, the shm is
+  * mapped (vkr_device_memory.c), and vkr_image_realize_padded makes an MTLBuffer over
+- * it, an MTLTexture over that with the explicit layout, and the real image with the
+- * texture, which takes the place of the stand-in. The memory stays host memory: the
+- * real image is bound to it as any other.
++ * it, an MTLTexture over that for each plane with its explicit layout, and the real
++ * image with the textures, which takes the place of the stand-in. The memory stays
++ * host memory: the real image is bound to it as any other.
+  */
+ struct vkr_image_padded {
+    VkImageCreateInfo info; /* no pNext, no queue family indices */
+    VkExternalMemoryHandleTypeFlags handle_types;
+-   VkSubresourceLayout layout;
+-   unsigned long pixel_format; /* MTLPixelFormat */
+-
+-   void *ptr;     /* the mapping of the shm */
+-   void *buffer;  /* id<MTLBuffer> over the shm */
+-   void *texture; /* id<MTLTexture> over buffer, given to the real image */
++   uint32_t plane_count;
++   VkSubresourceLayout layouts[VKR_IMAGE_MAX_PLANES];
++   VkExtent2D extents[VKR_IMAGE_MAX_PLANES];
++   unsigned long pixel_formats[VKR_IMAGE_MAX_PLANES]; /* MTLPixelFormat */
++
++   void *ptr;                            /* the mapping of the shm */
++   void *buffer;                         /* id<MTLBuffer> over the shm */
++   void *textures[VKR_IMAGE_MAX_PLANES]; /* id<MTLTexture> over buffer, given to the
++                                          * real image */
+ };
+ 
++/* the bytes the planes take, from the start of the memory */
+ static VkDeviceSize
+-vkr_image_padded_size(const VkSubresourceLayout *layout, uint32_t height)
++vkr_image_padded_size(const VkSubresourceLayout *layouts,
++                      const VkExtent2D *extents,
++                      uint32_t plane_count)
+ {
+-   return layout->offset + layout->rowPitch * height;
++   VkDeviceSize size = 0;
++   for (uint32_t i = 0; i < plane_count; i++)
++      size = MAX2(size, layouts[i].offset + layouts[i].rowPitch * extents[i].height);
++   return size;
+ }
+ 
+-/* the layout queries tell the explicit layout */
++/* the layout queries tell the explicit layout of the plane of aspect */
+ static void
+-vkr_image_padded_get_layout(const VkSubresourceLayout *layout,
+-                            uint32_t height,
++vkr_image_padded_get_layout(const VkSubresourceLayout *layouts,
++                            const VkExtent2D *extents,
++                            uint32_t plane_count,
++                            VkImageAspectFlags aspect,
+                             VkSubresourceLayout *out)
+ {
++   const uint32_t plane = vkr_image_aspect_plane(aspect);
++   if (plane >= plane_count) {
++      memset(out, 0, sizeof(*out));
++      return;
++   }
++   const VkSubresourceLayout *layout = &layouts[plane];
++   const VkDeviceSize size = layout->rowPitch * extents[plane].height;
+    *out = (VkSubresourceLayout){
+       .offset = layout->offset,
+-      .size = layout->rowPitch * height,
++      .size = size,
+       .rowPitch = layout->rowPitch,
+-      .arrayPitch = layout->rowPitch * height,
+-      .depthPitch = layout->rowPitch * height,
++      .arrayPitch = size,
++      .depthPitch = size,
+    };
+ }
+ 
+-/* the memory requirements cover the explicit layout */
++/* the memory requirements cover the explicit layouts */
+ static void
+-vkr_image_padded_fix_requirements(const VkSubresourceLayout *layout,
+-                                  uint32_t height,
++vkr_image_padded_fix_requirements(const VkSubresourceLayout *layouts,
++                                  const VkExtent2D *extents,
++                                  uint32_t plane_count,
+                                   VkMemoryRequirements *reqs)
+ {
+-   const VkDeviceSize size =
+-      align64(vkr_image_padded_size(layout, height), MAX2(reqs->alignment, 1));
++   const VkDeviceSize size = align64(vkr_image_padded_size(layouts, extents, plane_count),
++                                     MAX2(reqs->alignment, 1));
+    reqs->size = MAX2(reqs->size, size);
+ }
+ 
+@@ -166,33 +286,49 @@ vkr_objc_release(void *obj)
+       VKR_MSG0(void)(obj, VKR_SEL("release"));
+ }
+ 
+-/* At vkCreateImage: whether the image with the explicit layout can be made over a
+- * texture, and if so, the record of it in img->padded.
++/* At vkCreateImage: whether the image with the explicit layouts can be made over
++ * textures, and if so, the record of it in img->padded.
+  */
+ static bool
+ vkr_image_init_padded(struct vkr_device *dev,
+                       struct vkr_image *img,
+                       const VkImageCreateInfo *info,
+-                      const VkSubresourceLayout *layout)
+-{
+-   uint32_t bpp = 0;
+-   const unsigned long pixel_format = vkr_image_mtl_pixel_format(info->format, &bpp);
+-   if (!dev->mtl_device || !pixel_format || info->imageType != VK_IMAGE_TYPE_2D ||
+-       info->extent.depth != 1 || info->mipLevels != 1 || info->arrayLayers != 1 ||
++                      const VkSubresourceLayout *layouts,
++                      uint32_t layout_count)
++{
++   VkExtent2D extents[VKR_IMAGE_MAX_PLANES];
++   const uint32_t plane_count = vkr_image_get_plane_extents(info->format, info->extent, extents);
++   if (!dev->mtl_device || !plane_count || plane_count != layout_count ||
++       info->imageType != VK_IMAGE_TYPE_2D || info->extent.depth != 1 ||
++       info->mipLevels != 1 || info->arrayLayers != 1 ||
+        info->samples != VK_SAMPLE_COUNT_1_BIT ||
+-       info->sharingMode != VK_SHARING_MODE_EXCLUSIVE ||
+-       layout->rowPitch < (VkDeviceSize)info->extent.width * bpp)
++       info->sharingMode != VK_SHARING_MODE_EXCLUSIVE)
+       return false;
+ 
+-   const unsigned long alignment =
+-      VKR_MSG(unsigned long, unsigned long)(dev->mtl_device,
+-                                           VKR_SEL("minimumLinearTextureAlignmentForPixelFormat:"),
+-                                           pixel_format);
+-   if (!alignment || layout->rowPitch % alignment || layout->offset % alignment) {
+-      vkr_log("padded image of format %d: rowPitch %" PRIu64 " and offset %" PRIu64
+-              " must be multiples of %lu",
+-              info->format, layout->rowPitch, layout->offset, alignment);
+-      return false;
++   const struct vkr_image_planar_format *planar =
++      plane_count > 1 ? vkr_image_get_planar_format(info->format) : NULL;
++   unsigned long pixel_formats[VKR_IMAGE_MAX_PLANES];
++   for (uint32_t i = 0; i < plane_count; i++) {
++      uint32_t bpp = 0;
++      if (planar) {
++         pixel_formats[i] = planar->planes[i].mtl;
++         bpp = planar->planes[i].bpp;
++      } else {
++         pixel_formats[i] = vkr_image_mtl_pixel_format(info->format, &bpp);
++      }
++      if (!pixel_formats[i] || layouts[i].rowPitch < (VkDeviceSize)extents[i].width * bpp)
++         return false;
++
++      /* both the offset of a texture in a buffer and its rows */
++      const unsigned long alignment = VKR_MSG(unsigned long, unsigned long)(
++         dev->mtl_device, VKR_SEL("minimumLinearTextureAlignmentForPixelFormat:"),
++         pixel_formats[i]);
++      if (!alignment || layouts[i].rowPitch % alignment || layouts[i].offset % alignment) {
++         vkr_log("image of format %d, plane %u: rowPitch %" PRIu64 " and offset %" PRIu64
++                 " must be multiples of %lu",
++                 info->format, i, layouts[i].rowPitch, layouts[i].offset, alignment);
++         return false;
++      }
+    }
+ 
+    struct vkr_image_padded *padded = calloc(1, sizeof(*padded));
+@@ -206,8 +342,12 @@ vkr_image_init_padded(struct vkr_device *dev,
+    padded->info.queueFamilyIndexCount = 0;
+    padded->info.pQueueFamilyIndices = NULL;
+    padded->handle_types = external_info ? external_info->handleTypes : 0;
+-   padded->layout = *layout;
+-   padded->pixel_format = pixel_format;
++   padded->plane_count = plane_count;
++   for (uint32_t i = 0; i < plane_count; i++) {
++      padded->layouts[i] = layouts[i];
++      padded->extents[i] = extents[i];
++      padded->pixel_formats[i] = pixel_formats[i];
++   }
+    img->padded = padded;
+    return true;
+ }
+@@ -223,7 +363,7 @@ vkr_image_realize_padded(struct vkr_device *dev,
+    const VkImageCreateInfo *info = &padded->info;
+ 
+    /* the image is real already, over this memory or another */
+-   if (padded->texture) {
++   if (padded->buffer) {
+       if (padded->ptr == ptr)
+          return VK_SUCCESS;
+       vkr_log("padded image %ux%u: its texture is over other memory", info->extent.width,
+@@ -231,11 +371,13 @@ vkr_image_realize_padded(struct vkr_device *dev,
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    }
+ 
+-   if (vkr_image_padded_size(&padded->layout, info->extent.height) > size) {
+-      vkr_log("padded image %ux%u: rowPitch %" PRIu64 " offset %" PRIu64
+-              " do not fit in %zu bytes of memory",
+-              info->extent.width, info->extent.height, padded->layout.rowPitch,
+-              padded->layout.offset, size);
++   const VkDeviceSize needed =
++      vkr_image_padded_size(padded->layouts, padded->extents, padded->plane_count);
++   if (needed > size) {
++      vkr_log("padded image %ux%u of format %d: its %u planes take %" PRIu64
++              " bytes, more than the %zu bytes of memory",
++              info->extent.width, info->extent.height, info->format, padded->plane_count,
++              needed, size);
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    }
+ 
+@@ -249,50 +391,70 @@ vkr_image_realize_padded(struct vkr_device *dev,
+     */
+    void *desc = VKR_MSG0(void *)((void *)objc_getClass("MTLTextureDescriptor"), VKR_SEL("alloc"));
+    desc = VKR_MSG0(void *)(desc, VKR_SEL("init"));
+-   unsigned long usage = 0x1 | 0x4; /* ShaderRead | RenderTarget */
++   /* the planes of a YCbCr image are only sampled (and copied) */
++   unsigned long usage = 0x1; /* ShaderRead */
++   if (padded->plane_count == 1)
++      usage |= 0x4; /* RenderTarget */
+    if (info->usage & VK_IMAGE_USAGE_STORAGE_BIT)
+       usage |= 0x2; /* ShaderWrite */
+    if (info->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)
+       usage |= 0x10; /* PixelFormatView */
+-   void *texture = NULL;
+-   if (buffer && desc) {
+-      VKR_MSG(void, unsigned long)(desc, VKR_SEL("setPixelFormat:"), padded->pixel_format);
+-      VKR_MSG(void, unsigned long)(desc, VKR_SEL("setWidth:"), info->extent.width);
+-      VKR_MSG(void, unsigned long)(desc, VKR_SEL("setHeight:"), info->extent.height);
++   void *textures[VKR_IMAGE_MAX_PLANES] = { NULL };
++   uint32_t plane = 0;
++   for (; buffer && desc && plane < padded->plane_count; plane++) {
++      VKR_MSG(void, unsigned long)(desc, VKR_SEL("setPixelFormat:"),
++                                   padded->pixel_formats[plane]);
++      VKR_MSG(void, unsigned long)(desc, VKR_SEL("setWidth:"), padded->extents[plane].width);
++      VKR_MSG(void, unsigned long)(desc, VKR_SEL("setHeight:"), padded->extents[plane].height);
+       VKR_MSG(void, unsigned long)(desc, VKR_SEL("setUsage:"), usage);
+       VKR_MSG(void, unsigned long)(desc, VKR_SEL("setStorageMode:"), 0); /* Shared */
+-      texture = VKR_MSG(void *, void *, unsigned long, unsigned long)(
++      textures[plane] = VKR_MSG(void *, void *, unsigned long, unsigned long)(
+          buffer, VKR_SEL("newTextureWithDescriptor:offset:bytesPerRow:"), desc,
+-         padded->layout.offset, padded->layout.rowPitch);
++         padded->layouts[plane].offset, padded->layouts[plane].rowPitch);
++      if (!textures[plane])
++         break;
+    }
+    vkr_objc_release(desc);
+-   if (!texture) {
+-      vkr_log("padded image %ux%u: no Metal texture with rows of %" PRIu64 " bytes",
+-              info->extent.width, info->extent.height, padded->layout.rowPitch);
++   if (plane < padded->plane_count) {
++      vkr_log("padded image %ux%u: no Metal texture for plane %u at %" PRIu64
++              " with rows of %" PRIu64 " bytes",
++              info->extent.width, info->extent.height, plane,
++              padded->layouts[plane].offset, padded->layouts[plane].rowPitch);
++      for (uint32_t i = 0; i < plane; i++)
++         vkr_objc_release(textures[i]);
+       vkr_objc_release(buffer);
+       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+ 
+-   /* the real image, over the texture */
+-   VkImportMetalTextureInfoEXT texture_info = {
+-      .sType = VK_STRUCTURE_TYPE_IMPORT_METAL_TEXTURE_INFO_EXT,
+-      .plane = VK_IMAGE_ASPECT_PLANE_0_BIT,
+-      .mtlTexture = texture,
+-   };
++   /* The real image, over the textures. MoltenVK (1.4.2) takes the format, extent
++    * and usage of the whole image from each texture it is given, the last one
++    * winning: plane 0, the one of the image's extent, is chained last.
++    */
++   VkImportMetalTextureInfoEXT texture_infos[VKR_IMAGE_MAX_PLANES];
++   for (uint32_t i = 0; i < padded->plane_count; i++) {
++      texture_infos[i] = (VkImportMetalTextureInfoEXT){
++         .sType = VK_STRUCTURE_TYPE_IMPORT_METAL_TEXTURE_INFO_EXT,
++         .pNext = i ? &texture_infos[i - 1] : NULL,
++         .plane = VK_IMAGE_ASPECT_PLANE_0_BIT << i,
++         .mtlTexture = textures[i],
++      };
++   }
++   void *texture_chain = &texture_infos[padded->plane_count - 1];
+    VkExternalMemoryImageCreateInfo external_info = {
+       .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+-      .pNext = &texture_info,
++      .pNext = texture_chain,
+       .handleTypes = padded->handle_types,
+    };
+    VkImageCreateInfo create_info = *info;
+-   create_info.pNext = padded->handle_types ? (void *)&external_info : (void *)&texture_info;
++   create_info.pNext = padded->handle_types ? (void *)&external_info : texture_chain;
+    VkImage image;
+    const VkResult result =
+       vk->CreateImage(dev->base.handle.device, &create_info, NULL, &image);
+    if (result != VK_SUCCESS) {
+-      vkr_log("padded image %ux%u: no image over the Metal texture (%d)",
++      vkr_log("padded image %ux%u: no image over the Metal textures (%d)",
+               info->extent.width, info->extent.height, result);
+-      vkr_objc_release(texture);
++      for (uint32_t i = 0; i < padded->plane_count; i++)
++         vkr_objc_release(textures[i]);
+       vkr_objc_release(buffer);
+       return result;
+    }
+@@ -302,17 +464,19 @@ vkr_image_realize_padded(struct vkr_device *dev,
+    img->base.handle.image = image;
+    padded->ptr = ptr;
+    padded->buffer = buffer;
+-   padded->texture = texture;
++   for (uint32_t i = 0; i < padded->plane_count; i++)
++      padded->textures[i] = textures[i];
+    return VK_SUCCESS;
+ }
+ 
+ void
+ vkr_image_release(struct vkr_image *img)
+ {
+-   /* after the image is destroyed; MoltenVK holds its own reference to the texture */
++   /* after the image is destroyed; MoltenVK holds its own reference to the textures */
+    if (!img->padded)
+       return;
+-   vkr_objc_release(img->padded->texture);
++   for (uint32_t i = 0; i < img->padded->plane_count; i++)
++      vkr_objc_release(img->padded->textures[i]);
+    vkr_objc_release(img->padded->buffer);
+    free(img->padded);
+    img->padded = NULL;
+@@ -324,7 +488,8 @@ static bool
+ vkr_image_init_padded(UNUSED struct vkr_device *dev,
+                       UNUSED struct vkr_image *img,
+                       UNUSED const VkImageCreateInfo *info,
+-                      UNUSED const VkSubresourceLayout *layout)
++                      UNUSED const VkSubresourceLayout *layouts,
++                      UNUSED uint32_t layout_count)
+ {
+    return false;
+ }
+@@ -370,44 +535,57 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+ 
+    struct vkr_context *ctx = dispatch->data;
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+-   VkSubresourceLayout layout;
+-   bool has_layout = false;
++   VkSubresourceLayout layouts[VKR_IMAGE_MAX_PLANES];
++   uint32_t layout_count = 0;
+    if (dev->physical_device->emulate_dma_buf) {
+       args->ret = vkr_image_fix_create_info(dev->physical_device,
+                                             (VkImageCreateInfo *)args->pCreateInfo,
+-                                            &layout, &has_layout);
++                                            layouts, &layout_count);
+       if (args->ret != VK_SUCCESS)
+          return;
+    }
+ 
+    struct vkr_image *img = vkr_image_create_and_add(ctx, args);
+-   if (!img || !has_layout)
++   if (!img)
++      return;
++   img->plane_count = vkr_format_plane_count(args->pCreateInfo->format);
++   if (!layout_count)
+       return;
+ 
+    /* emulate_dma_buf: the explicit layout has to be the one the host picks for the
+-    * linear image
++    * linear image, or the image is made over Metal textures with the layouts once
++    * the memory is known, and this one stands in for it. MoltenVK takes no
++    * explicit layout for planes: multi-planar images are always made over textures.
+     */
+-   struct vn_device_proc_table *vk = &dev->proc_table;
+-   const VkImageSubresource subres = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT };
+-   VkSubresourceLayout actual;
+-   vk->GetImageSubresourceLayout(dev->base.handle.device, img->base.handle.image, &subres,
+-                                 &actual);
+-   if (actual.rowPitch != layout.rowPitch || actual.offset != layout.offset) {
+-      /* or, the image is made over a Metal texture with that layout once the memory
+-       * is known, and this one stands in for it
+-       */
+-      if (vkr_image_init_padded(dev, img, args->pCreateInfo, &layout))
++   if (layout_count > 1) {
++      if (vkr_image_init_padded(dev, img, args->pCreateInfo, layouts, layout_count))
++         return;
++      vkr_log("multi-planar image of format %d, %ux%u: no Metal textures with the explicit "
++              "layouts (plane 1 at %" PRIu64 ", rows of %" PRIu64 " and %" PRIu64 ")",
++              args->pCreateInfo->format, args->pCreateInfo->extent.width,
++              args->pCreateInfo->extent.height, layouts[1].offset, layouts[0].rowPitch,
++              layouts[1].rowPitch);
++   } else {
++      struct vn_device_proc_table *vk = &dev->proc_table;
++      const VkImageSubresource subres = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT };
++      VkSubresourceLayout actual;
++      vk->GetImageSubresourceLayout(dev->base.handle.device, img->base.handle.image,
++                                    &subres, &actual);
++      if (actual.rowPitch == layouts[0].rowPitch && actual.offset == layouts[0].offset)
++         return;
++      if (vkr_image_init_padded(dev, img, args->pCreateInfo, layouts, 1))
+          return;
+ 
+       vkr_log("linear image of format %d, %ux%u: rowPitch %" PRIu64 " offset %" PRIu64
+               ", but the explicit layout has %" PRIu64 " and %" PRIu64,
+               args->pCreateInfo->format, args->pCreateInfo->extent.width,
+               args->pCreateInfo->extent.height, actual.rowPitch, actual.offset,
+-              layout.rowPitch, layout.offset);
+-      vk->DestroyImage(dev->base.handle.device, img->base.handle.image, NULL);
+-      vkr_device_remove_object(ctx, dev, &img->base);
+-      args->ret = VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
++              layouts[0].rowPitch, layouts[0].offset);
+    }
++
++   dev->proc_table.DestroyImage(dev->base.handle.device, img->base.handle.image, NULL);
++   vkr_device_remove_object(ctx, dev, &img->base);
++   args->ret = VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
+ }
+ 
+ static void
+@@ -438,8 +616,8 @@ vkr_dispatch_vkGetImageMemoryRequirements(
+    vn_replace_vkGetImageMemoryRequirements_args_handle(args);
+    vk->GetImageMemoryRequirements(args->device, args->image, args->pMemoryRequirements);
+    if (img->padded) {
+-      vkr_image_padded_fix_requirements(&img->padded->layout,
+-                                        img->padded->info.extent.height,
++      vkr_image_padded_fix_requirements(img->padded->layouts, img->padded->extents,
++                                        img->padded->plane_count,
+                                         args->pMemoryRequirements);
+    }
+    vkr_physical_device_mem_type_spoof(dev->physical_device,
+@@ -459,8 +637,8 @@ vkr_dispatch_vkGetImageMemoryRequirements2(
+    vn_replace_vkGetImageMemoryRequirements2_args_handle(args);
+    vk->GetImageMemoryRequirements2(args->device, args->pInfo, args->pMemoryRequirements);
+    if (img->padded) {
+-      vkr_image_padded_fix_requirements(&img->padded->layout,
+-                                        img->padded->info.extent.height,
++      vkr_image_padded_fix_requirements(img->padded->layouts, img->padded->extents,
++                                        img->padded->plane_count,
+                                         &args->pMemoryRequirements->memoryRequirements);
+    }
+    vkr_physical_device_mem_type_spoof(
+@@ -527,16 +705,16 @@ vkr_dispatch_vkGetImageSubresourceLayout(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
+-   vkr_image_fix_aspect(dev, &((VkImageSubresource *)args->pSubresource)->aspectMask);
+-
+    const struct vkr_image *img = vkr_image_from_handle(args->image);
++   VkImageAspectFlags *aspect = &((VkImageSubresource *)args->pSubresource)->aspectMask;
++   vkr_image_fix_aspect(dev, img->plane_count, aspect);
+ 
+    vn_replace_vkGetImageSubresourceLayout_args_handle(args);
+    vk->GetImageSubresourceLayout(args->device, args->image, args->pSubresource,
+                                  args->pLayout);
+    if (img->padded) {
+-      vkr_image_padded_get_layout(&img->padded->layout, img->padded->info.extent.height,
+-                                  args->pLayout);
++      vkr_image_padded_get_layout(img->padded->layouts, img->padded->extents,
++                                  img->padded->plane_count, *aspect, args->pLayout);
+    }
+ }
+ 
+@@ -548,16 +726,17 @@ vkr_dispatch_vkGetImageSubresourceLayout2(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
+-   vkr_image_fix_aspect(
+-      dev, &((VkImageSubresource2 *)args->pSubresource)->imageSubresource.aspectMask);
+-
+    const struct vkr_image *img = vkr_image_from_handle(args->image);
++   VkImageAspectFlags *aspect =
++      &((VkImageSubresource2 *)args->pSubresource)->imageSubresource.aspectMask;
++   vkr_image_fix_aspect(dev, img->plane_count, aspect);
+ 
+    vn_replace_vkGetImageSubresourceLayout2_args_handle(args);
+    vk->GetImageSubresourceLayout2(args->device, args->image, args->pSubresource,
+                                   args->pLayout);
+    if (img->padded) {
+-      vkr_image_padded_get_layout(&img->padded->layout, img->padded->info.extent.height,
++      vkr_image_padded_get_layout(img->padded->layouts, img->padded->extents,
++                                  img->padded->plane_count, *aspect,
+                                   &args->pLayout->subresourceLayout);
+    }
+ }
+@@ -570,25 +749,28 @@ vkr_dispatch_vkGetDeviceImageSubresourceLayout(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
+-   VkSubresourceLayout layout;
+-   bool has_layout = false;
++   const VkImageCreateInfo *create_info = args->pInfo->pCreateInfo;
++   VkImageAspectFlags *aspect =
++      &((VkImageSubresource2 *)args->pInfo->pSubresource)->imageSubresource.aspectMask;
++   VkSubresourceLayout layouts[VKR_IMAGE_MAX_PLANES];
++   uint32_t layout_count = 0;
+    if (dev->physical_device->emulate_dma_buf) {
+-      if (vkr_image_fix_create_info(dev->physical_device,
+-                                    (VkImageCreateInfo *)args->pInfo->pCreateInfo, &layout,
+-                                    &has_layout) != VK_SUCCESS) {
++      if (vkr_image_fix_create_info(dev->physical_device, (VkImageCreateInfo *)create_info,
++                                    layouts, &layout_count) != VK_SUCCESS) {
+          memset(&args->pLayout->subresourceLayout, 0,
+                 sizeof(args->pLayout->subresourceLayout));
+          return;
+       }
+-      vkr_image_fix_aspect(
+-         dev, &((VkImageSubresource2 *)args->pInfo->pSubresource)->imageSubresource.aspectMask);
++      vkr_image_fix_aspect(dev, vkr_format_plane_count(create_info->format), aspect);
+    }
+ 
+    vn_replace_vkGetDeviceImageSubresourceLayout_args_handle(args);
+    vk->GetDeviceImageSubresourceLayout(args->device, args->pInfo, args->pLayout);
+    /* emulate_dma_buf: as for vkr_image_padded */
+-   if (has_layout) {
+-      vkr_image_padded_get_layout(&layout, args->pInfo->pCreateInfo->extent.height,
++   if (layout_count) {
++      VkExtent2D extents[VKR_IMAGE_MAX_PLANES];
++      vkr_image_get_plane_extents(create_info->format, create_info->extent, extents);
++      vkr_image_padded_get_layout(layouts, extents, layout_count, *aspect,
+                                   &args->pLayout->subresourceLayout);
+    }
+ }
+@@ -665,12 +847,12 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
+-   VkSubresourceLayout layout;
+-   bool has_layout = false;
++   const VkImageCreateInfo *create_info = args->pInfo->pCreateInfo;
++   VkSubresourceLayout layouts[VKR_IMAGE_MAX_PLANES];
++   uint32_t layout_count = 0;
+    if (dev->physical_device->emulate_dma_buf) {
+-      if (vkr_image_fix_create_info(dev->physical_device,
+-                                    (VkImageCreateInfo *)args->pInfo->pCreateInfo, &layout,
+-                                    &has_layout) != VK_SUCCESS) {
++      if (vkr_image_fix_create_info(dev->physical_device, (VkImageCreateInfo *)create_info,
++                                    layouts, &layout_count) != VK_SUCCESS) {
+          args->pMemoryRequirements->memoryRequirements =
+             (VkMemoryRequirements){ .size = 0 };
+          return;
+@@ -681,8 +863,10 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+    vk->GetDeviceImageMemoryRequirements(args->device, args->pInfo,
+                                         args->pMemoryRequirements);
+    /* emulate_dma_buf: as for vkr_image_padded */
+-   if (has_layout) {
+-      vkr_image_padded_fix_requirements(&layout, args->pInfo->pCreateInfo->extent.height,
++   if (layout_count) {
++      VkExtent2D extents[VKR_IMAGE_MAX_PLANES];
++      vkr_image_get_plane_extents(create_info->format, create_info->extent, extents);
++      vkr_image_padded_fix_requirements(layouts, extents, layout_count,
+                                         &args->pMemoryRequirements->memoryRequirements);
+    }
+    vkr_physical_device_mem_type_spoof(
+diff --git a/src/venus/vkr_image.h b/src/venus/vkr_image.h
+index cb2e854..d5bb586 100644
+--- a/src/venus/vkr_image.h
++++ b/src/venus/vkr_image.h
+@@ -13,7 +13,12 @@ struct vkr_image_padded;
+ struct vkr_image {
+    struct vkr_object base;
+ 
+-   /* emulate_dma_buf: an explicit layout with rows the host would not pick */
++   /* the planes of the format (vkr_format_plane_count) */
++   uint32_t plane_count;
++
++   /* emulate_dma_buf: an explicit layout with rows the host would not pick, or
++    * the explicit layouts of the planes of a multi-planar image
++    */
+    struct vkr_image_padded *padded;
+ };
+ VKR_DEFINE_OBJECT_CAST(image, VK_OBJECT_TYPE_IMAGE, VkImage)
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index 549f521..259beba 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -913,12 +913,20 @@ vkr_dispatch_vkGetPhysicalDeviceFormatProperties2(
+       props->pNext = local_props3.pNext;
+    }
+ 
+-   /* relinked in reverse, so that the chain is the one the driver side sent */
+-   const VkFormatFeatureFlags linear = props->formatProperties.linearTilingFeatures;
++   /* relinked in reverse, so that the chain is the one the driver side sent. A
++    * multi-planar format has as many memory planes as planes: one image over one
++    * memory, as the guest's gralloc gives it (one dma-buf, the planes at offsets in
++    * it; see vkr_image_padded). Disjoint images are not emulated.
++    */
++   const uint32_t plane_count = vkr_format_plane_count(args->format);
++   const VkFormatFeatureFlags linear =
++      props->formatProperties.linearTilingFeatures & ~VK_FORMAT_FEATURE_DISJOINT_BIT;
+    if (list2) {
+       vkr_pnext_set_next(prev_of_list2, list2);
+-      const VkFormatFeatureFlags2 linear2 = props3 ? props3->linearTilingFeatures : linear;
+-      const VkDrmFormatModifierProperties2EXT mod = { VKR_DRM_FORMAT_MOD_LINEAR, 1, linear2 };
++      const VkFormatFeatureFlags2 linear2 =
++         props3 ? props3->linearTilingFeatures & ~VK_FORMAT_FEATURE_2_DISJOINT_BIT : linear;
++      const VkDrmFormatModifierProperties2EXT mod = { VKR_DRM_FORMAT_MOD_LINEAR, plane_count,
++                                                      linear2 };
+       if (list2->pDrmFormatModifierProperties && list2->drmFormatModifierCount && linear2)
+          list2->pDrmFormatModifierProperties[0] = mod;
+       if (!list2->pDrmFormatModifierProperties || list2->drmFormatModifierCount)
+@@ -926,7 +934,8 @@ vkr_dispatch_vkGetPhysicalDeviceFormatProperties2(
+    }
+    if (list) {
+       vkr_pnext_set_next(prev_of_list, list);
+-      const VkDrmFormatModifierPropertiesEXT mod = { VKR_DRM_FORMAT_MOD_LINEAR, 1, linear };
++      const VkDrmFormatModifierPropertiesEXT mod = { VKR_DRM_FORMAT_MOD_LINEAR, plane_count,
++                                                     linear };
+       if (list->pDrmFormatModifierProperties && list->drmFormatModifierCount && linear)
+          list->pDrmFormatModifierProperties[0] = mod;
+       if (!list->pDrmFormatModifierProperties || list->drmFormatModifierCount)
+@@ -962,7 +971,10 @@ vkr_dispatch_vkGetPhysicalDeviceImageFormatProperties2(
+          void *prev;
+          const VkPhysicalDeviceImageDrmFormatModifierInfoEXT *mod_info = vkr_pnext_unlink(
+             info, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT, &prev);
+-         if (!mod_info || !vkr_drm_format_mod_is_linear(mod_info->drmFormatModifier)) {
++         /* nor disjoint multi-planar images (vkr_image_fix_create_info) */
++         if (!mod_info || !vkr_drm_format_mod_is_linear(mod_info->drmFormatModifier) ||
++             ((info->flags & VK_IMAGE_CREATE_DISJOINT_BIT) &&
++              vkr_format_plane_count(info->format) > 1)) {
+             args->ret = VK_ERROR_FORMAT_NOT_SUPPORTED;
+             return;
+          }
+diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+index 99425bc..8c932c5 100644
+--- a/src/venus/vkr_physical_device.h
++++ b/src/venus/vkr_physical_device.h
+@@ -95,6 +95,42 @@ vkr_drm_format_mod_is_linear(uint64_t modifier)
+    return modifier == VKR_DRM_FORMAT_MOD_LINEAR || modifier == VKR_DRM_FORMAT_MOD_INVALID;
+ }
+ 
++/* The planes of format: 2 or 3 for the multi-planar (YCbCr) formats, else 1. */
++static inline uint32_t
++vkr_format_plane_count(VkFormat format)
++{
++   switch (format) {
++   case VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM:
++   case VK_FORMAT_G8_B8_R8_3PLANE_422_UNORM:
++   case VK_FORMAT_G8_B8_R8_3PLANE_444_UNORM:
++   case VK_FORMAT_G10X6_B10X6_R10X6_3PLANE_420_UNORM_3PACK16:
++   case VK_FORMAT_G10X6_B10X6_R10X6_3PLANE_422_UNORM_3PACK16:
++   case VK_FORMAT_G10X6_B10X6_R10X6_3PLANE_444_UNORM_3PACK16:
++   case VK_FORMAT_G12X4_B12X4_R12X4_3PLANE_420_UNORM_3PACK16:
++   case VK_FORMAT_G12X4_B12X4_R12X4_3PLANE_422_UNORM_3PACK16:
++   case VK_FORMAT_G12X4_B12X4_R12X4_3PLANE_444_UNORM_3PACK16:
++   case VK_FORMAT_G16_B16_R16_3PLANE_420_UNORM:
++   case VK_FORMAT_G16_B16_R16_3PLANE_422_UNORM:
++   case VK_FORMAT_G16_B16_R16_3PLANE_444_UNORM:
++      return 3;
++   case VK_FORMAT_G8_B8R8_2PLANE_420_UNORM:
++   case VK_FORMAT_G8_B8R8_2PLANE_422_UNORM:
++   case VK_FORMAT_G8_B8R8_2PLANE_444_UNORM:
++   case VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16:
++   case VK_FORMAT_G10X6_B10X6R10X6_2PLANE_422_UNORM_3PACK16:
++   case VK_FORMAT_G10X6_B10X6R10X6_2PLANE_444_UNORM_3PACK16:
++   case VK_FORMAT_G12X4_B12X4R12X4_2PLANE_420_UNORM_3PACK16:
++   case VK_FORMAT_G12X4_B12X4R12X4_2PLANE_422_UNORM_3PACK16:
++   case VK_FORMAT_G12X4_B12X4R12X4_2PLANE_444_UNORM_3PACK16:
++   case VK_FORMAT_G16_B16R16_2PLANE_420_UNORM:
++   case VK_FORMAT_G16_B16R16_2PLANE_422_UNORM:
++   case VK_FORMAT_G16_B16R16_2PLANE_444_UNORM:
++      return 2;
++   default:
++      return 1;
++   }
++}
++
+ bool
+ vkr_physical_device_is_emulated_extension(const struct vkr_physical_device *physical_dev,
+                                           const char *name);
