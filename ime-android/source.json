@@ -1,0 +1,20 @@
+{
+  "android": "14",
+  "sdk": 34,
+  "platform": {
+    "url": "https://dl.google.com/android/repository/platform-34-ext7_r03.zip",
+    "sha1": "1f2e9478d6a7601425ceaa553311dc43191f103d",
+    "directory": "android-34"
+  },
+  "build-tools": {
+    "linux": {
+      "url": "https://dl.google.com/android/repository/build-tools_r34-linux.zip",
+      "sha1": "d6d58e0c6925a9e4d9a541e84cd1f405c2f9d2a9"
+    },
+    "macosx": {
+      "url": "https://dl.google.com/android/repository/build-tools_r34-macosx.zip",
+      "sha1": "00e1301387028f33753e38274401694e1a27c62f"
+    },
+    "directory": "android-14"
+  }
+}
