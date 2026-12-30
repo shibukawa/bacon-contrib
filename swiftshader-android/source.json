@@ -1,0 +1,11 @@
+{
+  "version": "2026.12.17",
+  "repository": "https://swiftshader.googlesource.com/SwiftShader",
+  "commit": "8c473a111d30c193683b93600b6f571940800d08",
+  "sdk": 34,
+  "ndk": {
+    "url": "https://dl.google.com/android/repository/android-ndk-r30-linux.zip",
+    "sha1": "5107f898313790e449e87eee2183d9a20602dee9",
+    "directory": "android-ndk-r30"
+  }
+}
