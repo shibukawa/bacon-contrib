@@ -1,8 +1,8 @@
 # codec2-android
 
-bacon's Codec2 HAL for Android 14 (arm64 and x86_64): `android.hardware.media.c2@1.2-service-bacon`,
-registered as `IComponentStore/default1` (the framework takes `default[0-9]*`),
-with codecs that bacon runs on the host's hardware (VideoToolbox on macOS,
+bacon's Codec2 HAL for Android 14 and 17 (arm64 and x86_64), registered as
+`IComponentStore/default1` beside the emulator's `default`, with codecs that
+bacon runs on the host's hardware (VideoToolbox on macOS,
 through hwmediacodec), reached through `/dev/goldfish_address_space`:
 
 | Component | Type |
@@ -12,6 +12,19 @@ through hwmediacodec), reached through `/dev/goldfish_address_space`:
 | `c2.bacon.hevc.decoder` | `video/hevc` (Main) |
 | `c2.bacon.avc.encoder` | `video/avc` (Baseline, Main, High) |
 | `c2.bacon.hevc.encoder` | `video/hevc` (Main) |
+
+| Android | HAL | Service |
+|---|---|---|
+| 14 | HIDL `android.hardware.media.c2@1.2` | `android.hardware.media.c2@1.2-service-bacon` |
+| 17 | AIDL `android.hardware.media.c2` V2 | `android.hardware.media.c2-service-bacon` |
+
+Android 14's framework takes the HIDL instances that the manifests declare,
+Android 17's the AIDL ones (`AServiceManager_forEachDeclaredInstance`; the
+framework's compatibility matrix allows `default[0-9]*` for both), `default`
+first. The components (`src/C2Bacon*`, `src/Host*`) and the store
+(`src/Store.h`) are the same for both; `src/hidl/service.cpp` and
+`src/aidl/service.cpp` serve it through AOSP's wrappers (libcodec2_hidl@1.2,
+libcodec2_aidl_V2).
 
 The service registers only the codecs that the host has: bacon probes
 its hardware and names them in `ro.boot.bacon.codecs` (`avcdec`,
@@ -35,7 +48,9 @@ in the guest, to check them:
     $NDK/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android29-clang -O2 -o encprobe tools/encprobe.c -lmediandk
     encprobe c2.bacon.hevc.encoder video/hevc 1280 720 120 /data/local/tmp/out.h265 i420
 
-    codec2-android/build.sh [VERSION [ARCH]]    # dist/codec2-android-VERSION-ARCH.tar.gz (arm64, x86_64)
+    codec2-android/build.sh [VERSION [ARCH [ANDROID]]]    # dist/codec2-android-VERSION-ARCH.tar.gz (arm64, x86_64; 14, 17)
+
+VERSION is `<android>-<hash>` in the releases (`codec2-android-<android>-<hash>`).
 
 The package is laid out as the files go into the vendor partition:
 `bin/hw/` (the service, label `mediacodec_exec`), `etc/init/` (its rc),
@@ -46,11 +61,14 @@ those files). `bacon android pull` puts it into the image.
 No Android tree is needed:
 
 - `aosp/` holds the AOSP files it compiles with, and the generated HIDL
-  headers (see `aosp/README.md`).
+  headers (see `aosp/README.md`); `17/aosp/` those of Android 17, and the
+  generated AIDL headers (`tools/gen-aidl.sh`). `17/` has Android 17's
+  `source.json`, `stubs/` and `etc/` too.
 - It is built with the NDK's clang against the platform's libc++ headers
   (`std::__1`, as the device's libraries), not the NDK's.
 - It links against stubs of the device's libraries: `stubs/*.syms` list
-  their symbols (`stubs/update.sh`, from copies of the libraries), and
+  their symbols (`stubs/update.sh`, from copies of the libraries;
+  `STUBS=17/stubs stubs/update.sh vendor/lib64 system/lib64` for 17), and
   `build.sh` makes libraries of them with the same sonames. The device's own
   libraries are used at run time; `--no-undefined` checks that each symbol is
   one of theirs.

@@ -1,19 +1,14 @@
 // Copyright 2026 bacon's authors. Apache-2.0.
 //
-// android.hardware.media.c2@1.2-service-bacon: bacon's Codec2 HAL, as
-// IComponentStore/default1 (the framework takes default[0-9]*), with the
-// codecs that bacon runs on the host's hardware: those that bacon names in
-// ro.boot.bacon.codecs (androidboot.bacon.codecs, what the host has: avcdec,
-// hevcdec, av1dec, avcenc, hevcenc; "none"), all of them when it is not set. It follows AOSP's
-// sample vendor service (frameworks/av/media/codec2/hal/services/vendor.cpp,
-// Apache-2.0).
-
-#define LOG_TAG "android.hardware.media.c2@1.2-service-bacon"
+// Store is the C2ComponentStore of bacon's components, which the services
+// (hidl/service.cpp for Android 14, aidl/service.cpp for Android 17) serve:
+// the codecs that bacon names in ro.boot.bacon.codecs (androidboot.bacon.codecs,
+// what the host has: avcdec, hevcdec, av1dec, avcenc, hevcenc; "none"), all
+// of them when it is not set. A service includes it once, after its LOG_TAG.
+#pragma once
 
 #include <C2Component.h>
 #include <C2Config.h>
-#include <codec2/hidl/1.2/ComponentStore.h>
-#include <hidl/HidlTransportSupport.h>
 #include <log/log.h>
 #include <util/C2InterfaceHelper.h>
 
@@ -199,21 +194,3 @@ class Store : public C2ComponentStore {
 };
 
 }  // namespace
-
-int main(int /* argc */, char** /* argv */) {
-    using namespace ::android;
-    ALOGI("starting");
-    hardware::configureRpcThreadpool(8, true /* callerWillJoin */);
-
-    sp<hardware::media::c2::V1_2::IComponentStore> store =
-            new hardware::media::c2::V1_2::utils::ComponentStore(std::make_shared<Store>());
-    if (store == nullptr) {
-        ALOGE("cannot create the store");
-    } else if (store->registerAsService("default1") != OK) {
-        ALOGE("cannot register IComponentStore/default1");
-    } else {
-        ALOGI("IComponentStore/default1 registered");
-    }
-    hardware::joinRpcThreadpool();
-    return 0;
-}
